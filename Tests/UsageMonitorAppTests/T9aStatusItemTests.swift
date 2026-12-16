@@ -54,7 +54,6 @@ struct T9aLayoutTests {
     }
 
     @Test func tallLogoIsCenteredInItsBox() {
-        // OpenCode's logo is 32 x 40.
         let rect = StatusLayout.aspectFit(aspect: 32.0 / 40, box: 14, origin: CGPoint(x: 10, y: 2))
         #expect(abs(rect.width - 11.2) < 1e-9)
         #expect(rect.height == 14)
@@ -66,35 +65,32 @@ struct T9aLayoutTests {
 @Suite("T9a entries")
 struct T9aEntryTests {
     @Test func notConfiguredSourceHidesItsProviders() {
-        let m = model(rows: [row(.claude, PercentRange(exact: 80)), row(.codex, PercentRange(exact: 60)),
-                             row(.go, PercentRange(exact: 48))],
-                      sources: [.cliproxy: .notConfigured, .ocgo: .ok(at: t0)])
-        #expect(StatusEntry.entries(for: m) == [StatusEntry(provider: .go, text: "48%")])
+        let m = model(rows: [row(.claude, PercentRange(exact: 80)), row(.codex, PercentRange(exact: 60))],
+                      sources: [.cliproxy: .notConfigured])
+        #expect(StatusEntry.entries(for: m).isEmpty)
     }
 
     @Test func missingSourceStatusHidesItsProviders() {
-        let m = model(rows: [row(.claude, PercentRange(exact: 80)), row(.go, PercentRange(exact: 48))],
-                      sources: [.cliproxy: .ok(at: t0)])
-        #expect(StatusEntry.entries(for: m).map(\.provider) == [.claude])
+        let m = model(rows: [row(.claude, PercentRange(exact: 80))], sources: [:])
+        #expect(StatusEntry.entries(for: m).isEmpty)
     }
 
     @Test func providerWithoutRowIsHidden() {
         let m = model(rows: [row(.codex, PercentRange(exact: 60))],
-                      sources: [.cliproxy: .ok(at: t0), .ocgo: .ok(at: t0)])
+                      sources: [.cliproxy: .ok(at: t0)])
         #expect(StatusEntry.entries(for: m) == [StatusEntry(provider: .codex, text: "60%")])
     }
 
     @Test func rangeUnknownAndFailingSource() {
         // E1: 41-74%. A failing source still shows its row; unknown shows "--".
-        let noFiveHour = ProviderRow(provider: .go, fiveHour: nil, weekly: nil, monthly: nil,
+        let noFiveHour = ProviderRow(provider: .codex, fiveHour: nil, weekly: nil, monthly: nil,
                                      unclassified: [], forecast: nil)
-        let m = model(rows: [noFiveHour, row(.codex, nil),
+        let m = model(rows: [noFiveHour,
                              row(.claude, PercentRange(lower: 123.0 / 3, upper: 223.0 / 3))],
-                      sources: [.cliproxy: .failing(.timeout, since: t0), .ocgo: .ok(at: t0)])
+                      sources: [.cliproxy: .failing(.timeout, since: t0)])
         #expect(StatusEntry.entries(for: m) == [
             StatusEntry(provider: .claude, text: "41-74%"),
             StatusEntry(provider: .codex, text: "--"),
-            StatusEntry(provider: .go, text: "--"),
         ])
     }
 
@@ -113,9 +109,9 @@ struct T9aEntryTests {
 @Suite("T9a tooltip")
 @MainActor
 struct T9aDisplayTests {
-    private let go48 = model(rows: [row(.go, PercentRange(exact: 48))],
-                             sources: [.ocgo: .ok(at: t0), .cliproxy: .notConfigured])
-    private let empty = model(rows: [], sources: [.ocgo: .notConfigured, .cliproxy: .notConfigured])
+    private let codex48 = model(rows: [row(.codex, PercentRange(exact: 48))],
+                                sources: [.cliproxy: .ok(at: t0)])
+    private let empty = model(rows: [], sources: [.cliproxy: .notConfigured])
 
     private func tooltip(_ d: StatusDisplay) -> String? {
         d.tooltip(for: d.image(showsProviders: true, logo: { _ in nil }, glyph: nil))
@@ -123,23 +119,23 @@ struct T9aDisplayTests {
 
     @Test func tooltipFollowsTheLatestModel() {
         var d = StatusDisplay()
-        d.show(go48)
-        #expect(tooltip(d) == "OpenCode Go 48%")
+        d.show(codex48)
+        #expect(tooltip(d) == "Codex 48%")
         d.show(empty)
         #expect(tooltip(d) == "Usage Monitor")
     }
 
     @Test func errorTooltipClearsOnTheNextModel() {
         var d = StatusDisplay()
-        d.show(go48)
+        d.show(codex48)
         d.showError("no token")
         #expect(d.entries.isEmpty)
         #expect(tooltip(d) == "Usage Monitor: no token")
         d.show(empty)
         #expect(tooltip(d) == "Usage Monitor")
         d.showError("no token")
-        d.show(go48)
-        #expect(tooltip(d) == "OpenCode Go 48%")
+        d.show(codex48)
+        #expect(tooltip(d) == "Codex 48%")
     }
 }
 
@@ -254,7 +250,7 @@ struct T9aImageTests {
     @Test func imageWidthCoversTextMeasuredInTheMenubarFont() {
         let font = StatusImage.font
         #expect(font.pointSize == NSFont.menuBarFont(ofSize: 0).pointSize)
-        let entries = [StatusEntry(provider: .claude, text: "41-74%"), StatusEntry(provider: .go, text: "48%")]
+        let entries = [StatusEntry(provider: .claude, text: "41-74%"), StatusEntry(provider: .codex, text: "48%")]
         let image = StatusImage.normal(entries, font: font, logo: logo)
         let w1 = StatusImage.textWidth("41-74%", font: font)
         let w2 = StatusImage.textWidth("48%", font: font)
@@ -262,7 +258,7 @@ struct T9aImageTests {
         #expect(image.size.width == 14 + 3 + w1.rounded(.up) + 10 + 14 + 3 + w2.rounded(.up))
         #expect(image.size.height >= 16)
         #expect(image.isTemplate)
-        #expect(image.accessibilityDescription == "Claude 41-74%, OpenCode Go 48%")
+        #expect(image.accessibilityDescription == "Claude 41-74%, Codex 48%")
     }
 
     @Test func compactImageIsTheGlyph() {
@@ -272,7 +268,7 @@ struct T9aImageTests {
     }
 
     @Test func imageOnlyButtonIsAtLeastAsWideAsTheImage() {
-        let image = StatusImage.normal([StatusEntry(provider: .go, text: "48%")], logo: logo)
+        let image = StatusImage.normal([StatusEntry(provider: .codex, text: "48%")], logo: logo)
         let button = NSButton(image: image, target: nil, action: nil)
         button.isBordered = false
         button.imagePosition = .imageOnly
@@ -286,11 +282,10 @@ struct T9aImageTests {
         let out = URL(fileURLWithPath: dir, relativeTo: Self.repoRoot)
         try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
         let cases: [(String, NSImage)] = [
-            ("normal-go-48", StatusImage.normal([StatusEntry(provider: .go, text: "48%")], logo: logo)),
-            ("normal-three", StatusImage.normal([
+            ("normal-codex-48", StatusImage.normal([StatusEntry(provider: .codex, text: "48%")], logo: logo)),
+            ("normal-two", StatusImage.normal([
                 StatusEntry(provider: .claude, text: "41-74%"),
                 StatusEntry(provider: .codex, text: "--"),
-                StatusEntry(provider: .go, text: "48%"),
             ], logo: logo)),
             ("compact", StatusImage.compact(glyph: StatusAssets.compactGlyph(repoRoot: Self.repoRoot))),
         ]

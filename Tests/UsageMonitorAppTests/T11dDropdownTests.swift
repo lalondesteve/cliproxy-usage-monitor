@@ -60,6 +60,18 @@ struct T11dDropdownTextTests {
         #expect(DropdownText.weeklyRunOuts(summary(nil, .safe), E.clock).isEmpty)
     }
 
+    /// Under the weekly bar, in place of the pace: the first seat to run out.
+    @Test func runOutWarningUnderTheWeekly() {
+        #expect(DropdownText.runOutWarning(summary(nil, .safe, weekly: runOuts), E.clock)
+                == "2 seats run out, first Tue 09:00")
+        #expect(DropdownText.runOutWarning(summary(nil, .safe, weekly: [runOuts[0]]), E.clock)
+                == "claude-1 runs out Wed 18:00")
+        #expect(DropdownText.runOutWarning(summary(nil, .safe, weekly: [runOuts[1]]), E.clock) == nil)
+        let east = DropdownClock(now: E.now, timeZone: toronto)
+        #expect(DropdownText.runOutWarning(summary(nil, .safe, weekly: [runOuts[0]]), east)
+                == "claude-1 runs out Wed 13:00")
+    }
+
     @Test func timesAreInTheUsersTimeZone() {
         let f = summary(18, .lockout(from: E.at("17:09"), to: E.at("17:20")), weekly: runOuts)
         // Toronto: 12:09 the same Sunday; the weekly times move 5 hours back.
@@ -116,21 +128,34 @@ struct T11dDropdownSnapshotTests {
                     monthly: row.monthly, unclassified: row.unclassified, forecast: f)
     }
 
-    /// E.all's rows: Claude locks out with one weekly run-out, Codex is withheld, Go is
-    /// safe and waiting for readings for its weekly rate.
+    /// Claude locks out with one weekly run-out. Session affinity withholds the Codex forecast.
     static func model(forecasts: Bool) -> DashboardModel {
         let fs: [ForecastSummary?] = forecasts ? [
             summary(18, .lockout(from: E.at("17:09"), to: E.at("17:20")), weekly: runOuts),
             summary(nil, .withheld(reason: "session affinity is on")),
-            summary(4, .safe),
-        ] : [nil, nil, nil]
+        ] : [nil, nil]
         return DashboardModel(generatedAt: E.now, rows: zip(E.all.rows, fs).map { with($0, $1) },
                               sources: E.all.sources)
     }
 
-    /// The forecast lives in the hover card only (user, 2026-11-23: the dropdown shows
-    /// the lines, the percent and the reset countdown, nothing else), so the dropdown is
-    /// the same height with or without forecasts.
+    /// The forecast's detail lives in the hover card (user, 2026-11-23). On the panel it
+    /// only changes what is already there: the badge says "Lockout 17:09" and a weekly
+    /// run-out replaces the pace verdict. The dropdown is the same height with or
+    /// without forecasts.
+    @Test func forecastsOnlyChangeTheBadgeAndWeeklySubtitle() {
+        let plain = DropdownSection.all(Self.model(forecasts: false), clock: E.clock)
+        let withF = DropdownSection.all(Self.model(forecasts: true), clock: E.clock)
+        #expect(plain[0].badge == Badge(text: "1 seat blocked", tone: .warning))
+        #expect(withF[0].badge == Badge(text: "Lockout 17:09", tone: .error))
+        #expect(plain[0].meter("Weekly")?.left == [Span(text: "Behind pace (50% of week left)", tone: .warning)])
+        #expect(withF[0].meter("Weekly")?.left == [Span(text: "2 seats run out, first Tue 09:00", tone: .warning)])
+        #expect(plain[0].meter("5h") == withF[0].meter("5h"))
+        // A withheld forecast changes nothing on the panel.
+        #expect(plain[1].badge == withF[1].badge)
+        #expect(plain[1].meters == withF[1].meters)
+        #expect(withF[0].hover.sections.last?.title == "Forecast")
+    }
+
     @Test func forecastsDontAddDropdownLines() throws {
         let plain = try #require(DropdownSnapshot.png(Self.model(forecasts: false), clock: E.clock, scheme: .light))
         let plainRep = try #require(NSBitmapImageRep(data: plain))

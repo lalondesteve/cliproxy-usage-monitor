@@ -18,10 +18,8 @@ struct ContractsTests {
             accounts: [AccountSnapshot(
                 id: id, fileKey: "claude-1a2b3c4d-x@example.com.json", email: "x@example.com",
                 enabled: true,
-                unavailable: [.upstreamUnavailable, .outOfRotation, .exhausted(until: t),
-                              .coolingDown(until: nil), .notForcedAccount],
-                requestCounter: 1500, routing: AccountRouting(priority: 1, weight: 2),
-                polledAt: nil, pollError: nil)],
+                unavailable: [.upstreamUnavailable, .outOfRotation, .coolingDown(until: t)],
+                requestCounter: 1500, routing: AccountRouting(priority: 1, weight: 2))],
             readings: [SourceReading(provider: .claude, fileKey: "f", window: .weekly, usedPercent: 53,
                                      resetsAt: nil, observedAt: t, source: .passive)],
             unclassified: [UnclassifiedReading(provider: .codex, fileKey: "c", lengthSeconds: nil,
@@ -52,7 +50,7 @@ struct ContractsTests {
             AppSettings.self, from: Data(#"{"menubarStyle":"compact","pool":{"identityAliases":{"a":"b"}}}"#.utf8))
         #expect(partial.menubarStyle == .compact)
         #expect(partial.pool == PoolSettings(staleAfter: 1800, identityAliases: ["a": "b"]))
-        var full = AppSettings(cliproxyURL: URL(string: "http://c"), ocgoURL: URL(string: "http://o"))
+        var full = AppSettings(cliproxyURL: URL(string: "http://c"))
         full.pool.staleAfter = 600
         full.activeCallsEnabled = true
         #expect(try roundTrip(full) == full)
@@ -78,7 +76,7 @@ struct ContractsTests {
                                                                 usedPercent: 3, resetsAt: nil, observedAt: t)],
                               forecast: forecast)
         let model = DashboardModel(generatedAt: t, rows: [row],
-                                   sources: [.cliproxy: .failing(.timeout, since: t), .ocgo: .authStopped(.unauthorized)])
+                                   sources: [.cliproxy: .failing(.timeout, since: t)])
         #expect(model.row(.claude) == row)
         #expect(model == model)
         #expect(gauge.nextRefill?.poolGain == 27)
@@ -92,8 +90,8 @@ struct ContractsTests {
     // Protocol conformances compile: fakes later tasks can copy.
     @Test func protocolsAreImplementable() async throws {
         let store: any HistoryStore = FakeStore()
-        let alias = try store.alias(for: AccountID(provider: .go, identity: "a"))
-        #expect(alias.alias == "go-1" && alias.colorIndex == 0)
+        let alias = try store.alias(for: AccountID(provider: .claude, identity: "a"))
+        #expect(alias.alias == "claude-1" && alias.colorIndex == 0)
         let fork: any ForkHistorySource = FakeFork()
         #expect(await fork.fetch(range: 3600) == .failure(.http(404)))
         let control: any PollControl = FakeControl()
@@ -115,7 +113,7 @@ private struct FakeStore: HistoryStore {
     func readings(fileKeys: [String], _ w: WindowKind?, from: Date, to: Date) throws -> [SourceReading] { [] }
     func latestReadings() throws -> [SourceReading] { [] }
     func counterMarks(since: Date) throws -> [CounterMark] { [] }
-    func alias(for id: AccountID) throws -> (alias: String, colorIndex: Int) { ("go-1", 0) }
+    func alias(for id: AccountID) throws -> (alias: String, colorIndex: Int) { ("claude-1", 0) }
     func lastObservation(_ p: Provider, source: ReadingSource) throws -> Date? { nil }
     func saveForkProviderStates(_ s: [Provider: ForkProviderState]) throws {}
     func forkProviderStates() throws -> [Provider: ForkProviderState] { [:] }

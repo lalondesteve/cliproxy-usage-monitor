@@ -65,26 +65,22 @@ final class StatusItemController: NSObject {
         render()
     }
 
-    /// The menu's first line: each configured source's state, or "Not configured".
+    /// The menu's first line shows the cliproxy status.
     nonisolated static func statusLine(for model: DashboardModel, timeZone: TimeZone = .current) -> String {
         let time = Date.FormatStyle(date: .omitted, time: .shortened, timeZone: timeZone)
-        let parts = SourceKind.allCases.compactMap { kind -> String? in
-            let name = SetupForm.name(kind)
-            switch model.sources[kind] {
-            case .notConfigured: return nil
-            case nil: return "\(name): waiting for the first poll"
-            case .ok(let at): return "\(name): updated \(at.formatted(time))"
-            case .authStopped(let e): return "\(name): stopped, \(shortReason(e, kind))"
-            case .failing(let e, let since):
-                return "\(name): failing since \(since.formatted(time)), \(shortReason(e, kind))"
-            }
+        switch model.sources[.cliproxy] {
+        case .notConfigured: return "Not configured"
+        case nil: return "cliproxy: waiting for the first poll"
+        case .ok(let at): return "cliproxy: updated \(at.formatted(time))"
+        case .authStopped(let e): return "cliproxy: stopped, \(shortReason(e))"
+        case .failing(let e, let since):
+            return "cliproxy: failing since \(since.formatted(time)), \(shortReason(e))"
         }
-        return parts.isEmpty ? "Not configured" : parts.joined(separator: " · ")
     }
 
-    nonisolated static func shortReason(_ e: SourceError, _ kind: SourceKind) -> String {
+    nonisolated static func shortReason(_ e: SourceError) -> String {
         switch e {
-        case .unauthorized: kind == .cliproxy ? "management key rejected" : "token rejected"
+        case .unauthorized: "management key rejected"
         case .remoteManagementDisabled: "remote management off"
         case .ipBanned: "IP banned"
         case .tlsUntrusted: "TLS certificate not trusted"

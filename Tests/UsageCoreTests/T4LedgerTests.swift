@@ -19,13 +19,7 @@ private func cred(_ provider: Provider, _ identity: String, file: String,
                   counter: Int? = 0, routing: AccountRouting? = nil) -> AccountSnapshot {
     AccountSnapshot(id: AccountID(provider: provider, identity: identity), fileKey: file, email: email,
                     enabled: enabled, unavailable: unavailable, requestCounter: counter,
-                    routing: routing, polledAt: nil, pollError: nil)
-}
-
-private func goAccount(_ name: String, polledAt: Date?, unavailable: [Unavailability] = []) -> AccountSnapshot {
-    AccountSnapshot(id: AccountID(provider: .go, identity: name), fileKey: name, email: nil,
-                    enabled: true, unavailable: unavailable, requestCounter: nil, routing: nil,
-                    polledAt: polledAt, pollError: nil)
+                    routing: routing)
 }
 
 private func reading(_ file: String, _ w: WindowKind, used: Double, resets: Date?, at: Date,
@@ -44,13 +38,6 @@ private func cliproxy(_ at: Date, _ accounts: [AccountSnapshot], readings: [Sour
                       routing: RoutingConfig? = nil) -> SourceSnapshot {
     SourceSnapshot(source: .cliproxy, takenAt: at, accounts: accounts, readings: readings,
                    unclassified: unclassified, routing: routing)
-}
-
-private func ocgo(_ at: Date, _ accounts: [AccountSnapshot], readings: [SourceReading] = [],
-                  forced: String? = nil) -> SourceSnapshot {
-    SourceSnapshot(source: .ocgo, takenAt: at, accounts: accounts, readings: readings, unclassified: [],
-                   routing: RoutingConfig(strategy: .mostHeadroom, sessionAffinity: false,
-                                          forcedAccount: forced.map { AccountID(provider: .go, identity: $0) }))
 }
 
 // plan.md "Identity": a Claude account is the seat, the hash plus the email.
@@ -276,28 +263,6 @@ struct T4ReadingTests {
             ledger.apply(cliproxy(t("11:00"), creds, readings: order))
             #expect(ledger.latest(idA, .weekly)?.reading.fileKey == expected)
         }
-    }
-
-    @Test func e16OcgoProofIsAFreshOkReadingNotPolledAt() throws {
-        let ledger = Ledger(store: store, settings: PoolSettings())
-        let team = AccountID(provider: .go, identity: "team-a")
-        ledger.apply(ocgo(t("11:50"), [goAccount("team-a", polledAt: t("11:50"))], readings: [
-            reading(.go, "team-a", .fiveHour, used: 60, resets: t("12:00"), at: t("11:50"), source: .ocgo),
-            reading(.go, "team-a", .weekly, used: 30, resets: t("12:00"), at: t("11:50"), source: .ocgo),
-        ]))
-        // 12:02: rolling ok at 5%; weekly status "error", so the source emits no weekly reading.
-        ledger.apply(ocgo(t("12:02"), [goAccount("team-a", polledAt: t("12:02"))], readings: [
-            reading(.go, "team-a", .fiveHour, used: 5, resets: t("17:00"), at: t("12:02"), source: .ocgo),
-        ]))
-
-        let rolling = try #require(ledger.latest(team, .fiveHour))
-        #expect(100 - rolling.reading.usedPercent == 95)
-        #expect(ledger.resetProven(team, .fiveHour, resetAt: t("12:00")))
-
-        let weekly = try #require(ledger.latest(team, .weekly))
-        #expect(100 - weekly.reading.usedPercent == 70)
-        #expect(weekly.reading.observedAt == t("11:50"))
-        #expect(!ledger.resetProven(team, .weekly, resetAt: t("12:00")))
     }
 
     @Test func unknownFileKeyIgnoredUntilCredentialAppears() throws {
@@ -556,14 +521,17 @@ struct T4MergeTests {
 
     @Test func aliasAndColorComeFromTheStore() throws {
         let ledger = Ledger(store: store, settings: PoolSettings())
-        ledger.apply(ocgo(t("11:00"), [goAccount("team-a", polledAt: t("11:00")),
-                                       goAccount("team-b", polledAt: t("11:00"))]))
-        ledger.apply(cliproxy(t("11:00"), [cred(seatA, file: fileA)]))
-        #expect(ledger.accounts.map(\.alias) == ["claude-1", "go-1", "go-2"])
+        let credentials = [
+            cred(seatA, file: fileA),
+            cred(.codex, "codex-a@example.com", file: "codex-a.json"),
+            cred(.codex, "codex-b@example.com", file: "codex-b.json"),
+        ]
+        ledger.apply(cliproxy(t("11:00"), credentials))
+        #expect(ledger.accounts.map(\.alias) == ["claude-1", "codex-1", "codex-2"])
         #expect(ledger.accounts.map(\.colorIndex) == [0, 0, 1])
         // Each account is assigned once, not on every write or read.
         let calls = store.aliasCalls
-        ledger.apply(cliproxy(t("11:01"), [cred(seatA, file: fileA)]))
+        ledger.apply(cliproxy(t("11:01"), credentials))
         _ = ledger.accounts
         #expect(store.aliasCalls == calls)
     }
@@ -592,7 +560,7 @@ struct T4RestoreTests {
     let fileB = "claude-bbbb0002-b@example.com.json"
     let fileCodex = "codex-user-1@example.com-plus.json"
 
-    /// E7 snapshot 1 with a cliproxy listing, the ocgo snapshot, then E7 snapshot 2.
+    /// Two credential listings with different quota readings.
     private func populate(_ ledger: Ledger) throws {
         let routing = RoutingConfig(strategy: .fillFirst, sessionAffinity: true, forcedAccount: nil)
         let unclassified = UnclassifiedReading(provider: .codex, fileKey: fileCodex, lengthSeconds: nil,
@@ -608,15 +576,6 @@ struct T4RestoreTests {
             reading(fileB, .weekly, used: 50, resets: t("12:00"), at: t("11:50")),
             reading(.codex, fileCodex, .weekly, used: 20, resets: t("12:00"), at: t("11:50")),
         ], unclassified: [unclassified], routing: routing), store: store, ledger: ledger)
-
-        try t4PersistAndApply(ocgo(t("11:52"), [
-            goAccount("team-a", polledAt: t("11:51"), unavailable: [.notForcedAccount]),
-            goAccount("team-b", polledAt: t("11:51"), unavailable: []),
-            goAccount("team-c", polledAt: nil, unavailable: [.notForcedAccount]),   // never polled
-        ], readings: [
-            reading(.go, "team-a", .fiveHour, used: 52, resets: t("12:00"), at: t("11:51"), source: .ocgo),
-            reading(.go, "team-b", .fiveHour, used: 40, resets: t("15:00"), at: t("11:51"), source: .ocgo),
-        ], forced: "team-b"), store: store, ledger: ledger)
 
         // E7 snapshot 2: weekly only for A; B used; codex idle.
         try t4PersistAndApply(cliproxy(t("12:05"), [
@@ -684,26 +643,15 @@ struct T4RestoreTests {
         #expect(fiveHour.reading.observedAt == t("11:50"))
         #expect(ledger.latest(idA, .weekly)?.reading.usedPercent == 12)
 
-        // Accounts: three cliproxy, three Go, including the never-polled one.
-        #expect(Set(ledger.accounts.map(\.id.identity))
-                == [seatA, seatB, idCodex.identity, "team-a", "team-b", "team-c"])
-        let teamC = AccountID(provider: .go, identity: "team-c")
-        #expect(ledger.accounts.contains { $0.id == teamC })
-        for w in WindowKind.allCases { #expect(ledger.latest(teamC, w) == nil) }
-        #expect(ledger.accounts.first { $0.id.identity == "team-a" }?.unavailable == [.notForcedAccount])
-
-        // Routing for both sources, with the forced account.
-        #expect(ledger.routing[.ocgo]?.forcedAccount == AccountID(provider: .go, identity: "team-b"))
+        #expect(Set(ledger.accounts.map(\.id.identity)) == [seatA, seatB, idCodex.identity])
         #expect(ledger.routing[.cliproxy] == RoutingConfig(strategy: .fillFirst, sessionAffinity: true,
                                                            forcedAccount: nil))
 
         // Proofs: codex idle across 12:00 (800 -> 800); B used (300 -> 304); A's weekly
-        // has a fresh reading; team-a has no rolling reading at or after 12:00.
+        // has a fresh reading.
         #expect(ledger.resetProven(idCodex, .weekly, resetAt: t("12:00")))
         #expect(!ledger.resetProven(idB, .weekly, resetAt: t("12:00")))
         #expect(ledger.resetProven(idA, .weekly, resetAt: t("12:00")))
-        #expect(!ledger.resetProven(AccountID(provider: .go, identity: "team-a"), .fiveHour,
-                                    resetAt: t("12:00")))
 
         #expect(ledger.unclassified(idCodex).map(\.usedPercent) == [4])
     }

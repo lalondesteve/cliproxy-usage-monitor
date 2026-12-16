@@ -24,14 +24,14 @@ struct T11StrategyTests {
     func ledger(_ provider: Provider, _ routing: RoutingConfig,
                 weights: [Int] = [1, 1, 1]) -> T3FakeLedgerView {
         var l = T3FakeLedgerView()
-        let names = provider == .go ? ["team-a", "team-b", "team-c"] : ["a", "b", "c"]
+        let names = ["a", "b", "c"]
         let levels: [(used: Double, reset: String)] = [(30, "15:00"), (60, "15:30"), (60, "12:30")]
         for (i, name) in names.enumerated() {
             let id = l.t11Add(provider, name, routes: [t11Route(name, weight: weights[i])])
             l.set(id, .fiveHour, used: levels[i].used, resets: t11(levels[i].reset),
                   at: t11("11:59"))
         }
-        l.routing[provider == .go ? .ocgo : .cliproxy] = routing
+        l.routing[.cliproxy] = routing
         return l
     }
 
@@ -89,47 +89,6 @@ struct T11StrategyTests {
         let l = ledger(.claude, t11Routing(.fillFirst))
         #expect(lockouts(l, .claude) == [span("13:45", "15:00"), span("16:40", "17:55")])
     }
-
-    @Test func mostHeadroom() {
-        // ocgo: demand to the most headroom, so the fullest accounts level down together.
-        // 12:00-12:15  A alone: 70->40.
-        // 12:15-12:30  A, B, C level together, 2/3 each: 40->30.
-        // 12:30        C resets with 30 unused -> 100; most headroom, used at once
-        //              (window ends 17:30).
-        // 12:30-13:05  C alone: 100->30.
-        // 13:05-13:50  all three at 30, 2/3 each: empty at 13:50.
-        //              (check: 150 + 70 = 220 = 110 min)
-        // 13:50        lockout until A's reset at 15:00.
-        // 15:00-15:30  A fresh (window ends 20:00), alone: 100->40.
-        // 15:30        B resets, fresh, most headroom: 100->40 by 16:00 (window ends 20:30).
-        // 16:00-16:40  A, B at 40, 1 each: empty at 16:40.
-        // 16:40        lockout until C's reset at 17:30.
-        let l = ledger(.go, t11Routing(.mostHeadroom))
-        #expect(lockouts(l, .go) == [span("13:50", "15:00"), span("16:40", "17:30")])
-    }
-
-    @Test func mostHeadroomCountsTheWeeklyWindow() {
-        // Go: A 5-hour 80 left (reset 15:00) but weekly 50 left, so A's headroom is 50.
-        // B 5-hour 60 left, reset 12:10, no weekly reading. Demand 2/min.
-        // 12:00-12:05  B (60) above A (50): B 60->50.
-        // 12:05-12:10  both at headroom 50; A's 5-hour is above its cap, so A takes
-        //              demand without losing headroom: A 80->70.
-        // 12:10        B resets with 50 unused -> 100 (window ends 17:10).
-        // 12:10-12:35  B alone: 100->50.
-        // 12:35-12:45  A again drains its surplus: 70->50.
-        // 12:45-13:35  A, B at 50, 1 each: empty at 13:35.  (140 + 50 = 190 = 95 min)
-        // 13:35        lockout until A's reset at 15:00.
-        // Using the 5-hour level alone (A first, B loses 60 at 12:10) would give 13:30.
-        var l = T3FakeLedgerView()
-        let a = l.t11Add(.go, "team-a")
-        let b = l.t11Add(.go, "team-b")
-        l.set(a, .fiveHour, used: 20, resets: t11("15:00"), at: t11("11:59"))
-        l.set(a, .weekly, used: 50, resets: t11("12:00", plusDays: 3), at: t11("11:59"))
-        l.set(b, .fiveHour, used: 40, resets: t11("12:10"), at: t11("11:59"))
-        l.routing[.ocgo] = t11Routing(.mostHeadroom)
-        #expect(LockoutSimulation.forecast(.go, ledger: l, demandPerHour: 120, now: now)
-                == .lockout(from: t11("13:35"), to: t11("15:00")))
-    }
 }
 
 @Suite("T11b 5-hour simulation: routes, blocks and withheld")
@@ -143,8 +102,7 @@ struct T11RoutingTests {
         func cred(_ identity: String, _ file: String, unavailable: [Unavailability] = []) -> AccountSnapshot {
             AccountSnapshot(id: AccountID(provider: .claude, identity: identity), fileKey: file,
                             email: nil, enabled: true, unavailable: unavailable, requestCounter: 0,
-                            routing: AccountRouting(priority: 0, weight: 1), polledAt: nil,
-                            pollError: nil)
+                            routing: AccountRouting(priority: 0, weight: 1))
         }
         return SourceSnapshot(
             source: .cliproxy, takenAt: at,
@@ -208,16 +166,15 @@ struct T11RoutingTests {
     }
 
     @Test func forcedAccountTakesAllDemand() {
-        // ocgo forced_account team-b (40 left, reset 13:30); team-a is full but ocgo
-        // doesn't fail over. Demand 2/min: B empty at 12:20, lockout until 13:30. The
-        // fake ledger leaves out `notForcedAccount`, so the routing alone decides.
+        // Routing is pinned to B (40 left, reset at 13:30). At 2% per minute, B
+        // runs out at 12:20. The pool stays locked until B resets.
         var l = T3FakeLedgerView()
-        let a = l.t11Add(.go, "team-a")
-        let b = l.t11Add(.go, "team-b")
+        let a = l.t11Add(.codex, "a")
+        let b = l.t11Add(.codex, "b")
         l.set(a, .fiveHour, used: 0, at: now)
         l.set(b, .fiveHour, used: 60, resets: t11("13:30"), at: now)
-        l.routing[.ocgo] = t11Routing(.mostHeadroom, forced: b)
-        #expect(LockoutSimulation.forecast(.go, ledger: l, demandPerHour: 120, now: now)
+        l.routing[.cliproxy] = t11Routing(.roundRobin, forced: b)
+        #expect(LockoutSimulation.forecast(.codex, ledger: l, demandPerHour: 120, now: now)
                 == .lockout(from: t11("12:20"), to: t11("13:30")))
     }
 
@@ -239,12 +196,12 @@ struct T11RoutingTests {
         // A cooling down until 12:30 with 100 left; B 20 left, reset 15:00. Demand 2/min:
         // B empty at 12:10, lockout until A's cooldown ends at 12:30.
         var l = T3FakeLedgerView()
-        let a = l.t11Add(.go, "team-a", unavailable: [.coolingDown(until: t11("12:30"))])
-        let b = l.t11Add(.go, "team-b")
+        let a = l.t11Add(.codex, "a", unavailable: [.coolingDown(until: t11("12:30"))])
+        let b = l.t11Add(.codex, "b")
         l.set(a, .fiveHour, used: 0, at: now)
         l.set(b, .fiveHour, used: 80, resets: t11("15:00"), at: now)
-        l.routing[.ocgo] = t11Routing(.mostHeadroom)
-        #expect(LockoutSimulation.forecast(.go, ledger: l, demandPerHour: 120, now: now)
+        l.routing[.cliproxy] = t11Routing(.roundRobin)
+        #expect(LockoutSimulation.forecast(.codex, ledger: l, demandPerHour: 120, now: now)
                 == .lockout(from: t11("12:10"), to: t11("12:30")))
     }
 
@@ -328,13 +285,13 @@ struct T11RoutingTests {
                 == .lockout(from: t11("12:00"), to: t11("12:00", plusDays: 1)))
     }
 
-    @Test func lockoutPastTheHorizonEndsWhenExhaustionEnds() {
-        // Item B. ocgo account exhausted until now + 12 h = 2026-11-23 00:00, 5-hour full.
+    @Test func lockoutPastTheHorizonEndsWhenCooldownEnds() {
+        // The only account has full quota and is cooling down for 12 more hours.
         var l = T3FakeLedgerView()
-        let a = l.t11Add(.go, "team-a", unavailable: [.exhausted(until: t11("00:00", plusDays: 1))])
+        let a = l.t11Add(.codex, "a", unavailable: [.coolingDown(until: t11("00:00", plusDays: 1))])
         l.set(a, .fiveHour, used: 0, at: now)
-        l.routing[.ocgo] = t11Routing(.mostHeadroom)
-        #expect(LockoutSimulation.forecast(.go, ledger: l, demandPerHour: 60, now: now)
+        l.routing[.cliproxy] = t11Routing(.roundRobin)
+        #expect(LockoutSimulation.forecast(.codex, ledger: l, demandPerHour: 60, now: now)
                 == .lockout(from: t11("12:00"), to: t11("00:00", plusDays: 1)))
     }
 
@@ -382,14 +339,14 @@ struct T11RoutingTests {
 
         // Same with C cooling down until 18:00 (after the horizon) instead of weekly.
         var m = T3FakeLedgerView()
-        let ma = m.t11Add(.go, "team-a")
-        let mb = m.t11Add(.go, "team-b")
-        let mc = m.t11Add(.go, "team-c", unavailable: [.coolingDown(until: t11("18:00"))])
+        let ma = m.t11Add(.codex, "a")
+        let mb = m.t11Add(.codex, "b")
+        let mc = m.t11Add(.codex, "c", unavailable: [.coolingDown(until: t11("18:00"))])
         m.set(ma, .fiveHour, used: 60, resets: t11("15:00"), at: now)
         m.set(mb, .fiveHour, used: 60, resets: t11("15:00"), at: now)
         m.set(mc, .fiveHour, used: 90, resets: t11("11:30"), at: t11("11:00"))
-        m.routing[.ocgo] = t11Routing(.mostHeadroom)
-        #expect(LockoutSimulation.forecast(.go, ledger: m, demandPerHour: 120, now: now)
+        m.routing[.cliproxy] = t11Routing(.roundRobin)
+        #expect(LockoutSimulation.forecast(.codex, ledger: m, demandPerHour: 120, now: now)
                 == .lockout(from: t11("12:40"), to: t11("15:00")))
     }
 
@@ -441,28 +398,28 @@ struct T11RoutingTests {
     }
 
     @Test func unknownAccountCoolingDownPastTheHorizonCanEndTheLockoutSooner() {
-        // Item G, cooldown. team-a: 20 left (used 80), 5-hour reset 17:30. 120/h = 2 per
-        // minute, all to team-a: 20 / 2 = 10 min -> empty at 12:10, still empty at 17:00,
-        // recovers at its 17:30 reset. team-b: 5-hour unknown (ended 11:30, no proof),
+        // Item G, cooldown. a: 20 left (used 80), 5-hour reset 17:30. 120/h = 2 per
+        // minute, all to a: 20 / 2 = 10 min -> empty at 12:10, still empty at 17:00,
+        // recovers at its 17:30 reset. b: 5-hour unknown (ended 11:30, no proof),
         // cooling down until 17:05: left out (past 17:00), but 17:05 < 17:30 -> unknown end.
         func ledger(cooldown: Date, resetA: Date) -> T3FakeLedgerView {
             var l = T3FakeLedgerView()
-            let a = l.t11Add(.go, "team-a")
-            let b = l.t11Add(.go, "team-b", unavailable: [.coolingDown(until: cooldown)])
+            let a = l.t11Add(.codex, "a")
+            let b = l.t11Add(.codex, "b", unavailable: [.coolingDown(until: cooldown)])
             l.set(a, .fiveHour, used: 80, resets: resetA, at: now)
             l.set(b, .fiveHour, used: 90, resets: t11("11:30"), at: t11("11:00"))
-            l.routing[.ocgo] = t11Routing(.mostHeadroom)
+            l.routing[.cliproxy] = t11Routing(.roundRobin)
             return l
         }
-        #expect(LockoutSimulation.forecast(.go, ledger: ledger(cooldown: t11("17:05"), resetA: t11("17:30")),
+        #expect(LockoutSimulation.forecast(.codex, ledger: ledger(cooldown: t11("17:05"), resetA: t11("17:30")),
                                            demandPerHour: 120, now: now) == .insufficientData)
         // Cooling down until 17:45, after 17:30: lockout 12:10 to 17:30.
-        #expect(LockoutSimulation.forecast(.go, ledger: ledger(cooldown: t11("17:45"), resetA: t11("17:30")),
+        #expect(LockoutSimulation.forecast(.codex, ledger: ledger(cooldown: t11("17:45"), resetA: t11("17:30")),
                                            demandPerHour: 120, now: now)
                 == .lockout(from: t11("12:10"), to: t11("17:30")))
-        // A lockout ending inside the horizon is unaffected: team-a resets at 15:00, so
-        // the first lockout is 12:10 to 15:00 even with team-b back at 17:05.
-        #expect(LockoutSimulation.forecast(.go, ledger: ledger(cooldown: t11("17:05"), resetA: t11("15:00")),
+        // A lockout ending inside the horizon is unaffected: a resets at 15:00, so
+        // the first lockout is 12:10 to 15:00 even with b back at 17:05.
+        #expect(LockoutSimulation.forecast(.codex, ledger: ledger(cooldown: t11("17:05"), resetA: t11("15:00")),
                                            demandPerHour: 120, now: now)
                 == .lockout(from: t11("12:10"), to: t11("15:00")))
     }

@@ -57,27 +57,22 @@ struct T6CliproxySourceTests {
         #expect(snapshot.accounts == [
             AccountSnapshot(id: AccountID(provider: .claude, identity: "1a2b3c4d:user-1@example.com"), fileKey: fileA,
                             email: "user-1@example.com", enabled: true, unavailable: [],
-                            requestCounter: 1203, routing: AccountRouting(priority: 0, weight: 1),
-                            polledAt: nil, pollError: nil),
+                            requestCounter: 1203, routing: AccountRouting(priority: 0, weight: 1)),
             AccountSnapshot(id: AccountID(provider: .claude, identity: "user-2@example.com"),
                             fileKey: fileB, email: "user-2@example.com", enabled: false,
                             unavailable: [], requestCounter: nil,
-                            routing: AccountRouting(priority: 0, weight: 1), polledAt: nil,
-                            pollError: nil),
+                            routing: AccountRouting(priority: 0, weight: 1)),
             AccountSnapshot(id: AccountID(provider: .codex, identity: "00000000-0000-4000-8000-000000000001:user-3@example.com"),
                             fileKey: fileC, email: "user-3@example.com", enabled: true,
                             unavailable: [.upstreamUnavailable, .outOfRotation], requestCounter: 50,
-                            routing: AccountRouting(priority: 2, weight: 0), polledAt: nil,
-                            pollError: nil),
+                            routing: AccountRouting(priority: 2, weight: 0)),
             AccountSnapshot(id: AccountID(provider: .codex, identity: "00000000-0000-4000-8000-000000000002:user-4@example.com"),
                             fileKey: fileD, email: "user-4@example.com", enabled: true,
                             unavailable: [], requestCounter: 9,
-                            routing: AccountRouting(priority: 1, weight: 3), polledAt: nil,
-                            pollError: nil),
+                            routing: AccountRouting(priority: 1, weight: 3)),
             AccountSnapshot(id: AccountID(provider: .claude, identity: "9f8e7d6c:user-6@example.com"), fileKey: fileF,
                             email: "user-6@example.com", enabled: true, unavailable: [.outOfRotation],
-                            requestCounter: 0, routing: AccountRouting(priority: 0, weight: -1),
-                            polledAt: nil, pollError: nil),
+                            requestCounter: 0, routing: AccountRouting(priority: 0, weight: -1)),
         ])
     }
 
@@ -483,8 +478,7 @@ struct T6CliproxySourceTests {
     /// plan.md "Identity" after 2026-11-23: the seat is the key plus the email. Files
     /// sharing a Claude hash or a Codex chatgpt_account_id with different emails are
     /// separate seats; a legacy Claude name keeps the email alone; Codex without an
-    /// account id keeps the email; emails are trimmed and lowercased; Go isn't parsed
-    /// here.
+    /// account id keeps the email. The parser trims emails and converts them to lowercase.
     @Test func identityIsTheSeat() throws {
         let list = try readings(Data("""
             [ { "id": "claude-f5ae9dff-user-1@example.com.json", "provider": "claude",

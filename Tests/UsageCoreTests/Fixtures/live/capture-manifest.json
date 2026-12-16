@@ -24,12 +24,6 @@
       "path": "/v0/management/config",
       "status": 200,
       "requested_at": "2026-11-23T03:16:02Z"
-    },
-    {
-      "name": "ocgo-status",
-      "path": "/_ocgo/status",
-      "status": 200,
-      "requested_at": "2026-11-23T03:16:02Z"
     }
   ]
 }

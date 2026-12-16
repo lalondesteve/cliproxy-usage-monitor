@@ -49,7 +49,7 @@ struct T3FakeLedgerView: LedgerView {
         readings[id, default: [:]][w] = SourceReading(
             provider: id.provider, fileKey: id.identity, window: w, usedPercent: used,
             resetsAt: resets, observedAt: observedAt,
-            source: id.provider == .go ? .ocgo : .passive)
+            source: .passive)
     }
 
     mutating func prove(_ id: AccountID, _ w: WindowKind, resetAt: Date, _ answer: Bool) {

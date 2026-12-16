@@ -112,35 +112,3 @@ run("codex",
             at("10:30"): {"c1": 100, "c2": 100}, at("12:30"): {"c1": 100, "c2": 24},
             at("15:30"): {"c1": 36, "c2": 24}, at("17:25"): {"c1": 59, "c2": 0}},
     source="passive")
-
-# Go: ocgo most-headroom, local history (ocgo). Pool demand 5 and 7 alternating from
-# 08:00, to the account(s) with the most headroom.
-go_demand = alternating(5, 7, "08:00")
-
-
-def go_split(t):
-    if t < at("08:20"):
-        return {"a": go_demand(t)}                                      # a has more left
-    if t < at("09:40"):
-        return {"a": go_demand(t) / 2, "b": go_demand(t) / 2}           # level, together
-    if t < at("10:40"):
-        return {}                                                       # lockout
-    if t < at("13:00"):
-        return {"b": 1}                                                 # a empty, 0.2/min
-    if t < at("15:20"):
-        return {"a": 1}                                                 # a fresh: 100 > 72
-    if t < at("15:40"):
-        return {"a": 0.5, "b": 0.5}                                     # level at 72 left
-    return {"b": 1}                                                     # b fresh: 100 > 70
-
-
-run("go",
-    {"a": ("team-a", 28.0, at("13:00")), "b": ("team-b", 52.0, at("10:40"))},
-    "08:00", "17:40", go_split,
-    resets={at("10:40"): {"b": at("15:40")}, at("13:00"): {"a": at("18:00")},
-            at("15:40"): {"b": at("20:40")}},
-    checks={at("08:20"): {"a": 52, "b": 52}, at("09:40"): {"a": 100, "b": 100},
-            at("10:40"): {"a": 100, "b": 100}, at("13:00"): {"a": 100, "b": 28},
-            at("15:20"): {"a": 28, "b": 28}, at("15:40"): {"a": 30, "b": 30},
-            at("17:40"): {"a": 30, "b": 24}},
-    source="ocgo")

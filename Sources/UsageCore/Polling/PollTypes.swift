@@ -11,13 +11,18 @@ public struct PollSetup: Sendable {
     /// The fork's `quota/history` client for a cliproxy configuration, or nil to never
     /// ask for fork history.
     public var makeForkSource: @Sendable (SourceConfig) -> (any ForkHistorySource)?
+    /// Active Gemini quota fetcher through cliproxy's `api-call` route, or nil to skip
+    /// active Gemini polling.
+    public var makeGeminiSource: @Sendable (SourceConfig) -> (any GeminiQuotaSource)?
 
     public init(savedConfig: @escaping @Sendable (SourceKind) -> SourceConfig?,
                 makeSource: @escaping @Sendable (SourceKind, SourceConfig) -> any UsageSource,
-                makeForkSource: @escaping @Sendable (SourceConfig) -> (any ForkHistorySource)?) {
+                makeForkSource: @escaping @Sendable (SourceConfig) -> (any ForkHistorySource)?,
+                makeGeminiSource: @escaping @Sendable (SourceConfig) -> (any GeminiQuotaSource)? = { _ in nil }) {
         self.savedConfig = savedConfig
         self.makeSource = makeSource
         self.makeForkSource = makeForkSource
+        self.makeGeminiSource = makeGeminiSource
     }
 }
 

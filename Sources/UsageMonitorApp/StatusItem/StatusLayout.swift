@@ -6,19 +6,12 @@ struct StatusEntry: Equatable {
     let provider: Provider
     let text: String
 
-    /// The source that feeds a provider's row.
-    static func source(for provider: Provider) -> SourceKind {
-        provider == .go ? .ocgo : .cliproxy
-    }
-
-    /// Providers shown in the menubar, in `Provider.allCases` order. A provider is
-    /// hidden when its source is missing or `.notConfigured` (plan.md: "without ocgo
-    /// the Go row is hidden"), or when the model has no row for it. A row without a
+    /// Providers shown in the menubar, in `Provider.allCases` order. A row without a
     /// 5-hour number shows "--".
     static func entries(for model: DashboardModel) -> [StatusEntry] {
-        Provider.allCases.compactMap { provider in
-            guard let status = model.sources[source(for: provider)], status != .notConfigured,
-                  let row = model.row(provider) else { return nil }
+        guard let status = model.sources[.cliproxy], status != .notConfigured else { return [] }
+        return Provider.allCases.compactMap { provider in
+            guard let row = model.row(provider) else { return nil }
             return StatusEntry(provider: provider, text: StatusText.title(for: row.fiveHour))
         }
     }

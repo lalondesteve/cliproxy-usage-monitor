@@ -33,7 +33,7 @@ ODD_KEY = 'odd-key"quote\\back*star?[x]-7c1d'
 GO_KEY = "go-key&amp<lt>gt-3e9a"
 
 # Every variable name the script uses to hold a secret or an Authorization header.
-INTERNAL_SECRET_NAMES = ("cliproxy_key", "ocgo_token", "secret", "esc", "header", "value",
+INTERNAL_SECRET_NAMES = ("cliproxy_key", "secret", "esc", "header", "value",
                          "t", "s", "e", "g", "body")
 
 
@@ -46,7 +46,6 @@ def go_json(obj):
             .replace(">", "\\u003e"))
 
 
-OCGO_TOKEN = "ocgo-client-token-81bd27"
 OPAQUE = "sk-test-opaque-1234"
 REAL_ACCOUNT_ID = "4c1e7a52-91d3-4b8e-a0f2-6d5e3c2b1a09"
 
@@ -216,34 +215,11 @@ CONFIG = {
 
 ROUTING_STRATEGY = {"strategy": "fill-first"}
 
-OCGO_STATUS = {
-    "time": "2026-11-22T10:42:00Z",
-    "accounts": [
-        {
-            "name": "team-a",
-            "owner_email": "erin@opencode.example.net",
-            "available": True,
-            "headroom": 38,
-            "exhausted": False,
-            "polled_at": "2026-11-22T10:41:00Z",
-            "poll_error": "",
-            "windows": {
-                "rolling": {"status": "ok", "percent": 62, "resets_at": "2026-11-22T12:00:00Z"},
-                "weekly": {"status": "ok", "percent": 30, "resets_at": "2026-11-24T00:00:00Z"},
-                "monthly": {"status": "ok", "percent": 12, "resets_at": "2026-12-01T00:00:00Z"},
-            },
-            "console_available": True,
-            "free_available": True,
-        }
-    ],
-}
-
 PAYLOADS = {
     "/v8/management/credentials": CREDENTIALS,
     "/v8/management/quota/history?range=24h": QUOTA_HISTORY,
     "/v0/management/routing/strategy": ROUTING_STRATEGY,
     "/v0/management/config": CONFIG,
-    "/_ocgo/status": OCGO_STATUS,
 }
 
 
@@ -254,7 +230,6 @@ def raw_docs():
         "cliproxy-quota-history-24h.json": copy.deepcopy(QUOTA_HISTORY),
         "cliproxy-routing-strategy.json": copy.deepcopy(ROUTING_STRATEGY),
         "cliproxy-config-routing.json": {"routing": copy.deepcopy(CONFIG["routing"])},
-        "ocgo-status.json": copy.deepcopy(OCGO_STATUS),
     }
 
 
@@ -288,7 +263,7 @@ class OutputAssertions:
                     "%s has a non-example.com '@': %r" % (path, m.group(0)),
                 )
             self.assertNotIn("eyJ", text, path)
-            for secret in (OPAQUE, MGMT_KEY, OCGO_TOKEN, REAL_ACCOUNT_ID, "dave-account-0042",
+            for secret in (OPAQUE, MGMT_KEY, REAL_ACCOUNT_ID, "dave-account-0042",
                            "rt-alice-refresh", "sk-proj-carol", "carol-client-secret",
                            "upstream.internal", "session=abcdef", "auth0|carol"):
                 self.assertNotIn(secret, text, path)
@@ -348,9 +323,6 @@ class OutputAssertions:
         )
         self.assertEqual(by_idx["idx-alice"]["quota"]["signals"]["Anthropic-Ratelimit-Unified-5h-Utilization"], "0.53")
 
-        ocgo = load(os.path.join(out_dir, "ocgo-status.json"))
-        self.assertEqual(ocgo["accounts"][0]["windows"], OCGO_STATUS["accounts"][0]["windows"])
-        self.assertRegex(ocgo["accounts"][0]["owner_email"], r"^user-\d+@example\.com$")
 
 
 class SanitizerTests(unittest.TestCase, OutputAssertions):
@@ -544,23 +516,21 @@ class CaptureScriptTests(unittest.TestCase, OutputAssertions):
     def tearDown(self):
         shutil.rmtree(self.tmp)
 
-    def run_capture(self, cliproxy_url, ocgo_url, key=MGMT_KEY, token=OCGO_TOKEN, extra_env=None):
+    def run_capture(self, cliproxy_url, key=MGMT_KEY, extra_env=None):
         env = {
             "PATH": self.path,
             "HOME": self.tmp,
             "TMPDIR": self.tmpdir,
             "CLIPROXY_URL": cliproxy_url,
-            "OCGO_URL": ocgo_url,
             "OUT_DIR": self.out,
             "CLIPROXY_MANAGEMENT_KEY": key,
-            "OCGO_TOKEN": token,
             "CAPTURE_TIMEOUT": "10",
         }
         env.update(extra_env or {})
         return subprocess.run(["bash", CAPTURE], env=env, stdin=subprocess.DEVNULL,
                               capture_output=True, text=True, timeout=120)
 
-    def assert_no_secret_leaked(self, proc, secrets=(MGMT_KEY, OCGO_TOKEN)):
+    def assert_no_secret_leaked(self, proc, secrets=(MGMT_KEY,)):
         log = read_text(self.log) if os.path.exists(self.log) else ""
         for secret in secrets:
             forms = {secret, json_escaped(secret), go_json(secret)[1:-1]}
@@ -571,62 +541,48 @@ class CaptureScriptTests(unittest.TestCase, OutputAssertions):
         self.assertEqual(os.listdir(self.tmpdir), [], "temp dir left behind")
 
     def test_end_to_end_against_stub(self):
-        with Stub(serve_payloads) as cliproxy, Stub(serve_payloads) as ocgo:
-            proc = self.run_capture(cliproxy.url, ocgo.url)
+        with Stub(serve_payloads) as cliproxy:
+            proc = self.run_capture(cliproxy.url)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(
             [r["path"] for r in cliproxy.requests],
             ["/v8/management/credentials", "/v8/management/quota/history?range=24h",
              "/v0/management/routing/strategy", "/v0/management/config"],
         )
-        self.assertEqual([r["path"] for r in ocgo.requests], ["/_ocgo/status"])
         for r in cliproxy.requests:
             self.assertEqual(r["headers"].get("Authorization"), "Bearer " + MGMT_KEY)
-        self.assertEqual(ocgo.requests[0]["headers"].get("Authorization"), "Bearer " + OCGO_TOKEN)
         self.assertEqual(
             sorted(os.listdir(self.out)),
             sorted(["cliproxy-credentials.json", "cliproxy-quota-history-24h.json",
                     "cliproxy-routing-strategy.json", "cliproxy-config-routing.json",
-                    "ocgo-status.json", "capture-manifest.json"]),
+                    "capture-manifest.json"]),
         )
         self.assert_sanitized_dir(self.out)
         manifest = load(os.path.join(self.out, "capture-manifest.json"))
-        self.assertEqual([e["status"] for e in manifest["endpoints"]], [200] * 5)
+        self.assertEqual([e["status"] for e in manifest["endpoints"]], [200] * 4)
         self.assert_no_secret_leaked(proc)
 
     def test_401_stops_after_one_request(self):
-        with Stub(lambda p: (401, {"error": "invalid management key"})) as cliproxy, \
-                Stub(serve_payloads) as ocgo:
-            proc = self.run_capture(cliproxy.url, ocgo.url)
+        with Stub(lambda p: (401, {"error": "invalid management key"})) as cliproxy:
+            proc = self.run_capture(cliproxy.url)
         self.assertEqual(proc.returncode, 2)
         self.assertIn("401", proc.stderr)
         self.assertIn("STOPPED", proc.stderr)
         self.assertEqual(len(cliproxy.requests), 1)
-        self.assertEqual(len(ocgo.requests), 0)
         self.assertEqual(cliproxy.requests[0]["headers"].get("Authorization"), "Bearer " + MGMT_KEY)
         self.assertFalse(os.path.exists(self.out))
         self.assert_no_secret_leaked(proc)
 
-    def test_403_midway_stops_both_proxies(self):
+    def test_403_midway_stops_remaining_requests(self):
         def respond(path):
             if path.startswith("/v8/management/quota/history"):
                 return 403, {"error": "remote management disabled"}
             return serve_payloads(path)
 
-        with Stub(respond) as cliproxy, Stub(serve_payloads) as ocgo:
-            proc = self.run_capture(cliproxy.url, ocgo.url)
+        with Stub(respond) as cliproxy:
+            proc = self.run_capture(cliproxy.url)
         self.assertEqual(proc.returncode, 2)
         self.assertEqual(len(cliproxy.requests), 2)
-        self.assertEqual(len(ocgo.requests), 0)
-        self.assertFalse(os.path.exists(self.out))
-        self.assert_no_secret_leaked(proc)
-
-    def test_ocgo_401_is_reported(self):
-        with Stub(serve_payloads) as cliproxy, Stub(lambda p: (401, {})) as ocgo:
-            proc = self.run_capture(cliproxy.url, ocgo.url)
-        self.assertEqual(proc.returncode, 2)
-        self.assertEqual(len(ocgo.requests), 1)
-        self.assertIn("ocgo-proxy", proc.stderr)
         self.assertFalse(os.path.exists(self.out))
         self.assert_no_secret_leaked(proc)
 
@@ -636,18 +592,17 @@ class CaptureScriptTests(unittest.TestCase, OutputAssertions):
                 return 404, {"error": "not found"}
             return serve_payloads(path)
 
-        with Stub(respond) as cliproxy, Stub(serve_payloads) as ocgo:
-            proc = self.run_capture(cliproxy.url, ocgo.url)
+        with Stub(respond) as cliproxy:
+            proc = self.run_capture(cliproxy.url)
         self.assertEqual(proc.returncode, 1, proc.stderr)
         self.assertEqual(len(cliproxy.requests), 4)
-        self.assertEqual(len(ocgo.requests), 1)
         self.assertNotIn("cliproxy-quota-history-24h.json", os.listdir(self.out))
         manifest = load(os.path.join(self.out, "capture-manifest.json"))
-        self.assertEqual([e["status"] for e in manifest["endpoints"]], [200, 404, 200, 200, 200])
+        self.assertEqual([e["status"] for e in manifest["endpoints"]], [200, 404, 200, 200])
         self.assert_no_secret_leaked(proc)
 
     def test_secret_as_argument_is_refused(self):
-        for argv in ([MGMT_KEY], ["--ocgo-url", "http://127.0.0.1:1", MGMT_KEY]):
+        for argv in ([MGMT_KEY], ["--cliproxy-url", "http://127.0.0.1:1", MGMT_KEY]):
             proc = subprocess.run(["bash", CAPTURE] + argv, env={"PATH": self.path},
                                   capture_output=True, text=True, stdin=subprocess.DEVNULL)
             self.assertEqual(proc.returncode, 64)
@@ -660,74 +615,71 @@ class CaptureScriptTests(unittest.TestCase, OutputAssertions):
         # The caller has exported the script's internal variable names; bash would
         # keep their export flag on assignment unless the script clears it.
         preexported = {name: "dummy-" + name for name in INTERNAL_SECRET_NAMES}
-        with Stub(serve_payloads) as cliproxy, Stub(serve_payloads) as ocgo:
-            proc = self.run_capture(cliproxy.url, ocgo.url, key=ODD_KEY, extra_env=preexported)
+        with Stub(serve_payloads) as cliproxy:
+            proc = self.run_capture(cliproxy.url, key=ODD_KEY, extra_env=preexported)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(cliproxy.requests[0]["headers"].get("Authorization"), "Bearer " + ODD_KEY)
         log = read_text(self.log)
         for cmd in ("curl", "python3"):
             self.assertIn("/%s\n" % cmd, log, "%s wrapper not exercised" % cmd)
         self.assertNotIn("CLIPROXY_MANAGEMENT_KEY", log)
-        self.assertNotIn("OCGO_TOKEN", log)
-        self.assert_no_secret_leaked(proc, secrets=(ODD_KEY, OCGO_TOKEN))
+        self.assert_no_secret_leaked(proc, secrets=(ODD_KEY,))
 
     def test_crlf_status_line_without_reason_stops(self):
         for status in (b"401", b"403"):
             with self.subTest(status=status):
                 response = (b"HTTP/1.1 " + status + b"\r\nContent-Type: text/plain\r\n"
                             b"Content-Length: 0\r\nConnection: close\r\n\r\n")
-                with RawStub(response) as cliproxy, Stub(serve_payloads) as ocgo:
-                    proc = self.run_capture(cliproxy.url, ocgo.url)
+                with RawStub(response) as cliproxy:
+                    proc = self.run_capture(cliproxy.url)
                 self.assertEqual(proc.returncode, 2, proc.stderr)
                 self.assertIn("STOPPED", proc.stderr)
                 self.assertEqual(len(cliproxy.requests), 1)
-                self.assertEqual(len(ocgo.requests), 0)
                 self.assertFalse(os.path.exists(self.out))
                 self.assert_no_secret_leaked(proc)
 
-    def test_401_body_is_shown_with_both_secrets_masked(self):
-        echo = {"error": "invalid management key " + ODD_KEY, "token": OCGO_TOKEN, "pad": ""}
-        # Pad so a third copy of the key straddles the 300-character cut: masking
+    def test_401_body_is_shown_with_key_masked(self):
+        echo = {"error": "invalid management key " + ODD_KEY, "pad": ""}
+        # Pad so the second copy of the key straddles the 300-character cut: masking
         # after cutting would print its first half.
         prefix = len(json.dumps(echo).rstrip('"}'))
         echo["pad"] = "x" * (285 - prefix) + ODD_KEY
         self.assertLess(json.dumps(echo).index(json_escaped(ODD_KEY), 100), 300)
-        with Stub(lambda p: (401, echo)) as cliproxy, Stub(serve_payloads) as ocgo:
-            proc = self.run_capture(cliproxy.url, ocgo.url, key=ODD_KEY)
+        with Stub(lambda p: (401, echo)) as cliproxy:
+            proc = self.run_capture(cliproxy.url, key=ODD_KEY)
         self.assertEqual(proc.returncode, 2)
         self.assertEqual(len(cliproxy.requests), 1)
         self.assertIn("Response body:", proc.stderr)
         self.assertIn("invalid management key <secret>", proc.stderr)
-        self.assertIn('"token": "<secret>"', proc.stderr)
         self.assertNotIn("odd-key", proc.stderr)
-        self.assert_no_secret_leaked(proc, secrets=(ODD_KEY, OCGO_TOKEN))
+        self.assert_no_secret_leaked(proc, secrets=(ODD_KEY,))
 
     def test_401_body_masks_go_escaped_secret(self):
         body = go_json({"error": "invalid management key " + GO_KEY})
         self.assertIn("go-key" + chr(92) + "u0026amp", body)
-        with Stub(lambda p: (401, body.encode())) as cliproxy, Stub(serve_payloads) as ocgo:
-            proc = self.run_capture(cliproxy.url, ocgo.url, key=GO_KEY)
+        with Stub(lambda p: (401, body.encode())) as cliproxy:
+            proc = self.run_capture(cliproxy.url, key=GO_KEY)
         self.assertEqual(proc.returncode, 2)
         self.assertEqual(len(cliproxy.requests), 1)
         self.assertEqual(cliproxy.requests[0]["headers"].get("Authorization"), "Bearer " + GO_KEY)
         self.assertIn("invalid management key <secret>", proc.stderr)
         self.assertNotIn("go-key", proc.stderr)
-        self.assert_no_secret_leaked(proc, secrets=(GO_KEY, OCGO_TOKEN))
+        self.assert_no_secret_leaked(proc, secrets=(GO_KEY,))
 
     def test_escaped_secret_echo_in_200_body_blocks_writing(self):
         def respond(path):
-            if path == "/_ocgo/status":
-                status = copy.deepcopy(OCGO_STATUS)
-                status["accounts"][0]["poll_error"] = "upstream rejected " + ODD_KEY
-                return 200, status
+            if path == "/v8/management/credentials":
+                payload = copy.deepcopy(CREDENTIALS)
+                payload["files"][0]["status_message"] = "upstream rejected " + ODD_KEY
+                return 200, payload
             return serve_payloads(path)
 
-        with Stub(respond) as cliproxy, Stub(respond) as ocgo:
-            proc = self.run_capture(cliproxy.url, ocgo.url, key=ODD_KEY)
+        with Stub(respond) as cliproxy:
+            proc = self.run_capture(cliproxy.url, key=ODD_KEY)
         self.assertEqual(proc.returncode, 3, proc.stderr)
-        self.assertIn("management key or ocgo token", proc.stderr)
+        self.assertIn("contains an input secret", proc.stderr)
         self.assertFalse(os.path.exists(self.out))
-        self.assert_no_secret_leaked(proc, secrets=(ODD_KEY, OCGO_TOKEN))
+        self.assert_no_secret_leaked(proc, secrets=(ODD_KEY,))
 
 
 if __name__ == "__main__":

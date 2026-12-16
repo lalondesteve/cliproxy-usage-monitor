@@ -12,7 +12,7 @@ private func every5Minutes(_ from: String, _ to: String) -> [Date] {
 
 @Suite("T11d backtest on the labeled fixtures")
 struct T11dBacktestTests {
-    static let providers: [Provider] = [.claude, .codex, .go]
+    static let providers: [Provider] = [.claude, .codex]
 
     /// The lockout each history shows, found by the harness, is the labeled one.
     @Test(arguments: providers)
@@ -30,7 +30,7 @@ struct T11dBacktestTests {
     /// From the third sample (three readings in the last hour) until the lockout ends,
     /// every forecast reproduces the lockout and its recovery within 15 minutes. During
     /// the lockout the observed start is the forecast time.
-    @Test(arguments: [(Provider.claude, "11:25"), (.codex, "10:25"), (.go, "10:35")])
+    @Test(arguments: [(Provider.claude, "11:25"), (.codex, "10:25")])
     func lockoutAndRecoveryAreReproducedWithin15Minutes(_ provider: Provider, lastInLockout: String) throws {
         let s = try T11dScenario(provider)
         let report = try s.run()
@@ -60,8 +60,7 @@ struct T11dBacktestTests {
 
     /// Where the pool stayed above 0 for the hour before and the 5 hours after a
     /// forecast, the forecast is safe; and no forecast anywhere is a false alarm.
-    @Test(arguments: [(Provider.claude, "12:30", "14:00"), (.codex, "11:30", "12:25"),
-                      (.go, "11:40", "12:40")])
+    @Test(arguments: [(Provider.claude, "12:30", "14:00"), (.codex, "11:30", "12:25")])
     func noLockoutIsForecastWhileThePoolStaysAboveZero(_ provider: Provider, from: String,
                                                        to: String) throws {
         let report = try T11dScenario(provider).run()
@@ -120,23 +119,21 @@ struct T11dBacktestTests {
 
     /// The store-only entry point (accounts and routing from the restored ledger, the
     /// history picked as T8 does) gives the same report as the explicit one.
-    @Test(arguments: [(Provider.claude, ForecastHistory.fork), (.go, .local)])
+    @Test(arguments: [(Provider.claude, ForecastHistory.fork), (.codex, .local)])
     func storeEntryPointRestoresAccountsRoutingAndHistory(_ provider: Provider,
                                                           expected: ForecastHistory) throws {
         let s = try T11dScenario(provider)
-        let kind: SourceKind = provider == .go ? .ocgo : .cliproxy
         let end = s.times.last!
         try s.store.saveLastSnapshot(SourceSnapshot(
-            source: kind, takenAt: end,
+            source: .cliproxy, takenAt: end,
             accounts: s.accounts.map {
                 AccountSnapshot(id: $0.id, fileKey: $0.credentials[0].fileKey, email: nil, enabled: true,
                                 // Now, not then: the replay must not apply it to the past.
                                 unavailable: [.coolingDown(until: end.addingTimeInterval(3600))],
-                                requestCounter: kind == .cliproxy ? 0 : nil,
-                                routing: AccountRouting(priority: 0, weight: 1),
-                                polledAt: nil, pollError: nil)
+                                requestCounter: 0,
+                                routing: AccountRouting(priority: 0, weight: 1))
             },
-            readings: [], unclassified: [], routing: s.routing[kind]))
+            readings: [], unclassified: [], routing: s.routing[.cliproxy]))
         try s.store.saveForkProviderStates([.claude: .served, .codex: .paused])
 
         let report = try Backtest.run(provider, store: s.store, from: s.times.first!, to: end)
@@ -488,7 +485,7 @@ struct T11dRealHistoryBacktestTests {
             accounts: s.accounts.map {
                 AccountSnapshot(id: $0.id, fileKey: $0.credentials[0].fileKey, email: nil, enabled: true,
                                 unavailable: [], requestCounter: 0,
-                                routing: AccountRouting(priority: 0, weight: 1), polledAt: nil, pollError: nil)
+                                routing: AccountRouting(priority: 0, weight: 1))
             },
             readings: [], unclassified: [], routing: s.routing[.cliproxy]))
         try s.store.saveForkProviderStates([.claude: .served])
@@ -509,22 +506,21 @@ struct T11dHandHistoryBacktestTests {
 
     /// Two accounts. `busy`: 64% used at 08:00, +3 per 5 minutes (36%/h), 100% at 09:00
     /// until its 10:00 reset, then 0% and +3 per 5 minutes again to 10:30. `idle`: 10%
-    /// throughout (reset 12:00). Routing can't send anything to `idle` (Go forced to
-    /// `busy`; Claude weighted round-robin with `idle`'s credential at weight 0), so
-    /// the pool is locked 09:00-10:00 although `idle` has 90% left.
+    /// throughout (reset 12:00). Weighted round-robin gives `idle`'s zero-weight
+    /// credential no traffic, so the pool is locked 09:00-10:00.
     ///
     /// Forecast at 08:10 + 5k (k = 0...9): `busy` has 30 - 3k left at 0.6 per minute,
     /// 50 - 5k minutes, so it runs out at 09:00 every time, until its 10:00 reset. At
     /// 09:00 the pool is already locked, to the same reset.
-    @Test(arguments: [Provider.go, .claude])
-    func anAccountRoutingCantUseDoesntHoldThePoolOpen(_ provider: Provider) throws {
-        let source: ReadingSource = provider == .go ? .ocgo : .passive
-        let busyKey = "\(provider.rawValue)-busy.json", idleKey = "\(provider.rawValue)-idle.json"
+    @Test func anAccountRoutingCantUseDoesntHoldThePoolOpen() throws {
+        let provider = Provider.claude
+        let source = ReadingSource.passive
+        let busyKey = "claude-busy.json", idleKey = "claude-idle.json"
         let busy = H.account(provider, "busy", busyKey)
-        let idle = H.account(provider, "idle", idleKey, weight: provider == .go ? 1 : 0, index: 1)
-        let routing: [SourceKind: RoutingConfig] = provider == .go
-            ? [.ocgo: RoutingConfig(strategy: .mostHeadroom, sessionAffinity: false, forcedAccount: busy.id)]
-            : [.cliproxy: RoutingConfig(strategy: .weightedRoundRobin, sessionAffinity: false, forcedAccount: nil)]
+        let idle = H.account(provider, "idle", idleKey, weight: 0, index: 1)
+        let routing: [SourceKind: RoutingConfig] = [
+            .cliproxy: RoutingConfig(strategy: .weightedRoundRobin, sessionAffinity: false, forcedAccount: nil),
+        ]
         let readings =
             H.every5Minutes(provider, busyKey, source, from: "08:00", to: "09:55", resetsAt: "10:00") {
                 min(64 + 3 * Double($0), 100)
@@ -639,24 +635,24 @@ struct T11dHandHistoryBacktestTests {
                                       + "(local history)"])
     }
 
-    /// L, Sol's case. Go forced to `a`: `a` 57.5% at 10:30, +2.5 per 5 minutes, 100% at
+    /// L. Routing is pinned to `a`: `a` 57.5% at 10:30, +2.5 per 5 minutes, 100% at
     /// 11:55 until its 12:00 reset; `b` at 10% throughout. Asleep 11:56-12:40. `b` is
     /// read at 12:40, `a` at 12:45, still 100% (reset 17:00). `b` can't take traffic,
     /// so its 12:40 reading doesn't show the pool recovered; `a`'s at 12:45 shows it
     /// locked. The 12:00 recovery is unknown, known to forecasts made from 12:40 on.
     @Test func onlyRoutableAccountsConfirmARecoveryAfterAGap() throws {
-        let keyA = "go-a.json", keyB = "go-b.json"
-        let a = H.account(.go, "a", keyA), b = H.account(.go, "b", keyB, index: 1)
+        let keyA = "codex-a.json", keyB = "codex-b.json"
+        let a = H.account(.codex, "a", keyA), b = H.account(.codex, "b", keyB, index: 1)
         let routing: [SourceKind: RoutingConfig] =
-            [.ocgo: RoutingConfig(strategy: .mostHeadroom, sessionAffinity: false, forcedAccount: a.id)]
+            [.cliproxy: RoutingConfig(strategy: .roundRobin, sessionAffinity: false, forcedAccount: a.id)]
         let readings =
-            H.every5Minutes(.go, keyA, .ocgo, from: "10:30", to: "11:55", resetsAt: "12:00") { 57.5 + 2.5 * Double($0) }
-            + H.every5Minutes(.go, keyA, .ocgo, from: "12:45", to: "12:45", resetsAt: "17:00") { _ in 100 }
-            + H.every5Minutes(.go, keyB, .ocgo, from: "10:30", to: "11:55", resetsAt: "15:00") { _ in 10 }
-            + H.every5Minutes(.go, keyB, .ocgo, from: "12:40", to: "12:40", resetsAt: "15:00") { _ in 10 }
+            H.every5Minutes(.codex, keyA, .passive, from: "10:30", to: "11:55", resetsAt: "12:00") { 57.5 + 2.5 * Double($0) }
+            + H.every5Minutes(.codex, keyA, .passive, from: "12:45", to: "12:45", resetsAt: "17:00") { _ in 100 }
+            + H.every5Minutes(.codex, keyB, .passive, from: "10:30", to: "11:55", resetsAt: "15:00") { _ in 10 }
+            + H.every5Minutes(.codex, keyB, .passive, from: "12:40", to: "12:40", resetsAt: "15:00") { _ in 10 }
         let sleep = DateInterval(start: t11d("11:56"), end: t11d("12:40"))
         let history = try H(readings, gaps: [sleep])
-        let report = try Backtest.run(.go, accounts: [a, b], routing: routing, store: history.store,
+        let report = try Backtest.run(.codex, accounts: [a, b], routing: routing, store: history.store,
                                       history: .local, at: every5Minutes("10:30", "11:50"))
         #expect(report.observed == [.init(start: t11d("11:55"), end: nil, recoveryKnown: false,
                                           recoveryKnownFrom: t11d("12:40"))])

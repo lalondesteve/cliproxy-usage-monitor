@@ -32,7 +32,7 @@ public struct SourceConfig: Equatable, Sendable {
     }
 }
 
-/// T1 (minimal ocgo), T6 (cliproxy) and T7 (ocgo) implement.
+/// Cliproxy supplies credential snapshots.
 public protocol UsageSource: Sendable {
     var kind: SourceKind { get }
     /// Requests run one after another; the first auth error (unauthorized,
@@ -67,6 +67,31 @@ public struct ForkHistoryResponse: Equatable, Sendable {
 public protocol ForkHistorySource: Sendable {
     /// A missing route gives `.http(404)`.
     func fetch(range: TimeInterval) async -> Result<ForkHistoryResponse, SourceError>
+}
+
+/// One enabled Antigravity credential from cliproxy's credential list that can be
+/// queried through `POST /v8/management/requests/api-call`.
+public struct GeminiTarget: Equatable, Sendable {
+    public let fileKey: String
+    public let authIndex: String
+    public let projectID: String
+
+    public init(fileKey: String, authIndex: String, projectID: String) {
+        self.fileKey = fileKey
+        self.authIndex = authIndex
+        self.projectID = projectID
+    }
+}
+
+/// Implemented by `CliproxySource` so the coordinator can read the latest enabled
+/// Antigravity targets without extending `AccountSnapshot`.
+public protocol GeminiTargetProviding: Sendable {
+    func geminiTargets() -> [GeminiTarget]
+}
+
+/// Active Gemini quota fetcher through cliproxy's `api-call` route.
+public protocol GeminiQuotaSource: Sendable {
+    func fetch(target: GeminiTarget) async -> Result<[SourceReading], SourceError>
 }
 
 /// Coordinator controls: T8 implements, T9c calls.

@@ -20,13 +20,13 @@ private func close(_ r: PercentRange?, _ lower: Double, _ upper: Double) -> Bool
     close(r?.lower, lower) && close(r?.upper, upper)
 }
 
-private let bothOK: [SourceKind: SourceStatus] = [
-    .cliproxy: .ok(at: t("12:59")), .ocgo: .ok(at: t("12:59")),
+private let cliproxyOK: [SourceKind: SourceStatus] = [
+    .cliproxy: .ok(at: t("12:59")),
 ]
 
 private func build(_ ledger: T3FakeLedgerView, now: Date,
                    settings: PoolSettings = PoolSettings(),
-                   sources: [SourceKind: SourceStatus] = bothOK) -> DashboardModel {
+                   sources: [SourceKind: SourceStatus] = cliproxyOK) -> DashboardModel {
     PoolEngine.dashboard(ledger: ledger, settings: settings, sources: sources, now: now)
 }
 
@@ -36,7 +36,7 @@ struct T3PoolEngineTests {
 
     @Test func matchesDashboardBuilder() {
         let builder: DashboardBuilder = PoolEngine.dashboard
-        let model = builder(T3FakeLedgerView(), PoolSettings(), bothOK, now)
+        let model = builder(T3FakeLedgerView(), PoolSettings(), cliproxyOK, now)
         #expect(model.generatedAt == now)
         #expect(model.rows.isEmpty)
     }
@@ -82,15 +82,15 @@ struct T3PoolEngineTests {
         #expect(bDetail.remaining == 50)
     }
 
-    @Test func goMonthlyBlocksFiveHourUsableLikeWeekly() throws {
+    @Test func monthlyReadingBlocksFiveHourUsableLikeWeekly() throws {
         var l = T3FakeLedgerView()
-        let a = l.add(.go, "team-a"), b = l.add(.go, "team-b")
+        let a = l.add(.codex, "codex-1"), b = l.add(.codex, "codex-2")
         l.set(a, .fiveHour, used: 20, resets: t("15:00"), at: now)
         l.set(a, .weekly, used: 50, resets: t("13:00") + 3 * day, at: now)
         l.set(a, .monthly, used: 100, resets: t("13:00") + 10 * day, at: now)
         l.set(b, .fiveHour, used: 40, resets: t("15:00"), at: now)
 
-        let row = try #require(build(l, now: now).row(.go))
+        let row = try #require(build(l, now: now).row(.codex))
         let g = try #require(row.fiveHour)
         #expect(close(g.quota, 70, 70))      // (80 + 60) / 2
         #expect(close(g.usable, 30, 30))     // (0 + 60) / 2
@@ -98,18 +98,8 @@ struct T3PoolEngineTests {
         #expect(g.accounts.first?.blockedReason?.contains("monthly") == true)
         // Blocked until the monthly reset, ten days out: B's 15:00 reset comes first.
         #expect(g.nextRefill == WindowGauge.NextRefill(at: t("15:00"), poolGain: 20))
-        #expect(row.monthly?.total == 2)
+        #expect(row.monthly == nil)
         #expect(row.weekly?.usable == row.weekly?.quota)
-    }
-
-    @Test func monthlyGaugeOnlyForGo() {
-        var l = T3FakeLedgerView()
-        l.add(.claude, "claude-1")
-        l.add(.go, "team-a")
-        let model = build(l, now: now)
-        #expect(model.row(.claude)?.monthly == nil)
-        #expect(model.row(.claude)?.weekly != nil)
-        #expect(model.row(.go)?.monthly != nil)
     }
 
     // MARK: Pool rule 5
@@ -350,25 +340,23 @@ struct T3PoolEngineTests {
 
     // MARK: Sources
 
-    @Test func notConfiguredOcgoGivesNoGoRowAndSourcesPassThrough() {
+    @Test func sourceStatusDeterminesWhetherRowsAreShown() {
         var l = T3FakeLedgerView()
-        l.set(l.add(.go, "team-a"), .fiveHour, used: 10, resets: t("15:00"), at: now)
         l.set(l.add(.claude, "claude-1"), .fiveHour, used: 10, resets: t("15:00"), at: now)
         let sources: [SourceKind: SourceStatus] = [
-            .ocgo: .notConfigured,
             .cliproxy: .failing(.timeout, since: t("12:30")),
         ]
         let model = build(l, now: now, sources: sources)
-        #expect(model.row(.go) == nil)
+        let unconfigured = build(l, now: now, sources: [.cliproxy: .notConfigured])
+        #expect(unconfigured.rows.isEmpty)
         #expect(model.rows.map(\.provider) == [.claude])
         #expect(model.sources == sources)
     }
 
     @Test func rowsInProviderOrder() {
         var l = T3FakeLedgerView()
-        l.add(.go, "team-a")
         l.add(.codex, "codex-1")
         l.add(.claude, "claude-1")
-        #expect(build(l, now: now).rows.map(\.provider) == [.claude, .codex, .go])
+        #expect(build(l, now: now).rows.map(\.provider) == [.claude, .codex])
     }
 }

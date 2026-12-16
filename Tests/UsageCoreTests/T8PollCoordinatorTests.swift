@@ -14,7 +14,7 @@ private let codexFile = "codex-b@example.com.json"
 private func claudeAccount(counter: Int = 100) -> AccountSnapshot {
     AccountSnapshot(id: AccountID(provider: .claude, identity: "1a2b3c4d"), fileKey: claudeFile,
                     email: "a@example.com", enabled: true, unavailable: [], requestCounter: counter,
-                    routing: nil, polledAt: nil, pollError: nil)
+                    routing: nil)
 }
 
 private func reading(_ p: Provider, _ file: String, _ w: WindowKind = .fiveHour, used: Double = 40,
@@ -81,7 +81,6 @@ struct T8PollCoordinatorTests {
         await tickEveryMinute(rig, 10)
         #expect(rig.log.count(.fetch(.cliproxy)) == 1)   // nothing more in 10 minutes
         #expect(rig.log.historyRanges.isEmpty)
-        #expect(rig.log.count(.fetch(.ocgo)) == 11)      // ocgo keeps polling
 
         rig.cliproxy.answer { .success(cliproxySnapshot(at: $0, readings: [])) }
         let result = await rig.coordinator.test(.cliproxy, T8Rig.cliproxyConfig)
@@ -117,8 +116,7 @@ struct T8PollCoordinatorTests {
         #expect(await rig.coordinator.model?.sources[.cliproxy] == .ok(at: rig.clock.now))
     }
 
-    /// On the 401 tick the fork history source gets no call: the tick's calls are
-    /// the credential list and ocgo only.
+    /// A 401 from the credential list skips the fork history request.
     @Test func authErrorTickSendsNoHistoryRequest() async throws {
         let db = T5TempDatabase()
         let rig = try T8Rig(db: db, at: t("12:00"))
@@ -130,9 +128,7 @@ struct T8PollCoordinatorTests {
             default: false
             }
         }
-        #expect(requests.filter { $0 == .fetch(.cliproxy) }.count == 1)
-        #expect(requests.filter { $0 == .fetch(.ocgo) }.count == 1)
-        #expect(requests.count == 2)
+        #expect(requests == [.fetch(.cliproxy)])
     }
 
     @Test func testThatGets401SendsOneRequestAndStaysLatched() async throws {
@@ -239,31 +235,6 @@ struct T8PollCoordinatorTests {
         #expect(rig.log.count(.fetch(.cliproxy)) == fetches)
     }
 
-    @Test func failingOcgoDoesNotStopCliproxy() async throws {
-        let db = T5TempDatabase()
-        let rig = try T8Rig(db: db, at: t("12:00"))
-        rig.ocgo.answer(.failure(.unreachable))
-        await rig.coordinator.tick()
-        await tickEveryMinute(rig, 4)
-        #expect(rig.log.count(.fetch(.cliproxy)) == 5)
-        #expect(rig.log.historyRanges.count == 5)
-        #expect(rig.log.count(.fetch(.ocgo)) == 5)
-        let sources = try #require(await rig.coordinator.model?.sources)
-        #expect(sources[.ocgo] == .failing(.unreachable, since: t("12:00")))
-        #expect(sources[.cliproxy] == .ok(at: t("12:04")))
-    }
-
-    /// An ocgo auth error latches ocgo only.
-    @Test func ocgoAuthErrorLatchesOcgoOnly() async throws {
-        let db = T5TempDatabase()
-        let rig = try T8Rig(db: db, at: t("12:00"))
-        rig.ocgo.answer(.failure(.unauthorized))
-        await rig.coordinator.tick()
-        await tickEveryMinute(rig, 3)
-        #expect(rig.log.count(.fetch(.ocgo)) == 1)
-        #expect(rig.log.count(.fetch(.cliproxy)) == 4)
-    }
-
     // MARK: Cadence
 
     @Test func fiveSimulatedMinutesSendFiveOfEachRequest() async throws {
@@ -276,7 +247,6 @@ struct T8PollCoordinatorTests {
         await rig.coordinator.run(power: power)
         #expect(rig.log.count(.fetch(.cliproxy)) == 5)
         #expect(rig.log.historyRanges.count == 5)
-        #expect(rig.log.count(.fetch(.ocgo)) == 5)
         #expect(rig.clock.now == t("12:04"))
     }
 
@@ -293,7 +263,6 @@ struct T8PollCoordinatorTests {
         await tickEveryMinute(rig, 1)
         #expect(await rig.coordinator.historyOrigin(.claude) == .local)
         #expect(await rig.coordinator.historyOrigin(.codex) == .local)
-        #expect(await rig.coordinator.historyOrigin(.go) == .local)
         // A 404 isn't an auth error: cliproxy keeps polling.
         await tickEveryMinute(rig, 1)
         #expect(rig.log.count(.fetch(.cliproxy)) == 3)
@@ -306,7 +275,6 @@ struct T8PollCoordinatorTests {
         await rig.coordinator.tick()
         #expect(await rig.coordinator.historyOrigin(.claude) == .fork)
         #expect(await rig.coordinator.historyOrigin(.codex) == .local)
-        #expect(await rig.coordinator.historyOrigin(.go) == .local)
     }
 
     @Test func noForkSourceMeansLocalHistory() async throws {
@@ -493,7 +461,6 @@ struct T8PollCoordinatorTests {
         #expect(await waitUntil { await coordinator.isAsleep })
         for _ in 0..<1_000 { await Task.yield() }   // give a wrong loop room to tick
         #expect(rig.log.count(.fetch(.cliproxy)) == 2)   // 12:00 and 12:01 only
-        #expect(rig.log.count(.fetch(.ocgo)) == 2)
         #expect(rig.log.historyRanges.count == 2)
 
         rig.clock.set(t("15:00"))
@@ -624,7 +591,6 @@ struct T8PollCoordinatorTests {
         await tickEveryMinute(rig, 3)
         #expect(rig.log.count(.fetch(.cliproxy)) == 2)
         #expect(rig.log.historyRanges.count == 2)
-        #expect(rig.log.count(.fetch(.ocgo)) == 5)
     }
 
     /// A: a credential list that comes back after a Test latched cliproxy is dropped and
@@ -686,8 +652,8 @@ struct T8PollCoordinatorTests {
                             source: .passive)])
     }
 
-    /// E: a config change while another source's poll is in flight keeps the cliproxy
-    /// status, so the publish at the end of that poll still has the provider rows.
+    /// A config change during a poll keeps its previous status and provider rows
+    /// until the queued poll finishes.
     @Test func configChangeDuringInFlightPollKeepsProviderRows() async throws {
         let db = T5TempDatabase()
         let rig = try T8Rig(db: db, at: t("12:00"))
@@ -701,12 +667,10 @@ struct T8PollCoordinatorTests {
 
         rig.clock.set(t("12:01"))
         let gate = T8Gate()
-        rig.ocgo.gate.set(gate)
+        rig.cliproxy.gate.set(gate)
         let coordinator = rig.coordinator
         let ticking = Task { await coordinator.tick() }
-        #expect(await waitUntil {
-            rig.log.count(.fetch(.ocgo)) == 2 && rig.log.historyRanges.count == 2
-        })
+        #expect(await waitUntil { rig.log.count(.fetch(.cliproxy)) == 2 })
 
         let before = rig.published.get.count
         rig.configs.update { $0[.cliproxy] = SourceConfig(url: T8Rig.cliproxyConfig.url, secret: "new-key") }
@@ -804,12 +768,13 @@ struct T8PollCoordinatorTests {
         let ticking = Task { await coordinator.tick() }
         #expect(await waitUntil { rig.log.count(.fetch(.cliproxy)) == 1 })
 
-        rig.configs.update { $0[.ocgo] = T8Rig.ocgoConfig }
-        await coordinator.configChanged(.ocgo)   // queued behind the running tick
+        let newConfig = SourceConfig(url: T8Rig.cliproxyConfig.url, secret: "new-key")
+        rig.configs.update { $0[.cliproxy] = newConfig }
+        await coordinator.configChanged(.cliproxy)   // queued behind the running tick
         await coordinator.handle(.willSleep(at: t("12:00")))
         gate.open()
         await ticking.value
-        #expect(rig.log.count(.fetch(.ocgo)) == 0)
+        #expect(rig.log.count(.fetch(.cliproxy)) == 1)
         #expect(rig.log.historyRanges.isEmpty)
     }
 
@@ -888,7 +853,6 @@ struct T8PollCoordinatorTests {
         await fresh.coordinator.tick()
         #expect(await fresh.coordinator.model?.sources[.cliproxy] == .authStopped(.unauthorized))
         #expect(fresh.log.count(.fetch(.cliproxy)) == 0)
-        #expect(await fresh.coordinator.model?.sources[.ocgo] == .ok(at: t("13:00")))
     }
 
     // MARK: Publishing and configuration
@@ -903,19 +867,19 @@ struct T8PollCoordinatorTests {
         var iterator = rig.coordinator.models.makeAsyncIterator()
         let model = try #require(await iterator.next())
         #expect(model.row(.claude)?.fiveHour?.accounts.first?.remaining == 75)
-        #expect(model.sources == [.cliproxy: .ok(at: t("12:00")), .ocgo: .ok(at: t("12:00"))])
+        #expect(model.sources == [.cliproxy: .ok(at: t("12:00"))])
     }
 
     @Test func unconfiguredSourceIsNeverPolled() async throws {
         let db = T5TempDatabase()
-        let rig = try T8Rig(db: db, at: t("12:00"), configs: [.cliproxy: T8Rig.cliproxyConfig])
+        let rig = try T8Rig(db: db, at: t("12:00"), configs: [:])
         await rig.coordinator.tick()
-        #expect(rig.log.count(.fetch(.ocgo)) == 0)
-        #expect(await rig.coordinator.model?.sources[.ocgo] == .notConfigured)
+        #expect(rig.log.count(.fetch(.cliproxy)) == 0)
+        #expect(await rig.coordinator.model?.sources[.cliproxy] == .notConfigured)
 
-        rig.configs.update { $0[.ocgo] = T8Rig.ocgoConfig }
-        await rig.coordinator.configChanged(.ocgo)
-        #expect(rig.log.count(.fetch(.ocgo)) == 1)
-        #expect(await rig.coordinator.model?.sources[.ocgo] == .ok(at: t("12:00")))
+        rig.configs.update { $0[.cliproxy] = T8Rig.cliproxyConfig }
+        await rig.coordinator.configChanged(.cliproxy)
+        #expect(rig.log.count(.fetch(.cliproxy)) == 1)
+        #expect(await rig.coordinator.model?.sources[.cliproxy] == .ok(at: t("12:00")))
     }
 }

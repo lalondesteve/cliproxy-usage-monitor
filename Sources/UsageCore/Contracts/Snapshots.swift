@@ -5,12 +5,8 @@ public enum Unavailability: Codable, Equatable, Sendable {
     case upstreamUnavailable
     /// weight <= 0 under weighted-round-robin
     case outOfRotation
-    /// ocgo
-    case exhausted(until: Date?)
-    /// ocgo cooldown, or a cliproxy credential that is unavailable with a future retry time
+    /// A credential with a future retry time.
     case coolingDown(until: Date?)
-    /// ocgo `forced_account` names another account
-    case notForcedAccount
 }
 
 public struct AccountRouting: Codable, Equatable, Sendable {
@@ -23,27 +19,22 @@ public struct AccountRouting: Codable, Equatable, Sendable {
     }
 }
 
-/// One per credential file or ocgo account.
+/// One per credential file.
 public struct AccountSnapshot: Codable, Equatable, Sendable {
     /// Identity rule from plan.md "Identity", before the alias list.
     public let id: AccountID
-    /// Credential name or ocgo account name.
+    /// Credential file name.
     public let fileKey: String
     public let email: String?
     public let enabled: Bool
     /// Empty = the source calls it available.
     public let unavailable: [Unavailability]
-    /// cliproxy success + failed; nil for ocgo.
+    /// Total requests, successful and failed, when available.
     public let requestCounter: Int?
     public let routing: AccountRouting?
-    /// ocgo
-    public let polledAt: Date?
-    /// ocgo
-    public let pollError: String?
 
     public init(id: AccountID, fileKey: String, email: String?, enabled: Bool,
-                unavailable: [Unavailability], requestCounter: Int?, routing: AccountRouting?,
-                polledAt: Date?, pollError: String?) {
+                unavailable: [Unavailability], requestCounter: Int?, routing: AccountRouting?) {
         self.id = id
         self.fileKey = fileKey
         self.email = email
@@ -51,19 +42,15 @@ public struct AccountSnapshot: Codable, Equatable, Sendable {
         self.unavailable = unavailable
         self.requestCounter = requestCounter
         self.routing = routing
-        self.polledAt = polledAt
-        self.pollError = pollError
     }
 }
 
 public struct RoutingConfig: Codable, Equatable, Sendable {
-    /// Raw values are cliproxy's `routing.strategy` strings; `mostHeadroom` is ocgo's
-    /// fixed strategy.
+    /// Raw values match cliproxy's `routing.strategy` strings.
     public enum Strategy: String, Codable, CaseIterable, Sendable {
         case roundRobin = "round-robin"
         case weightedRoundRobin = "weighted-round-robin"
         case fillFirst = "fill-first"
-        case mostHeadroom = "most-headroom"
     }
 
     public let strategy: Strategy

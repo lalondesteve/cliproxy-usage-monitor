@@ -6,7 +6,7 @@ import Foundation
 /// - `fork`: the fork's `quota/history` (`ReadingSource.forkPoller`), used for Claude and
 ///   Codex while the VM serves it and the provider isn't paused. The fork kept polling
 ///   while the Mac slept, so stored gaps don't apply.
-/// - `local`: the app's own readings (passive signals, ocgo status, active calls). They
+/// - `local`: the app's own readings (passive signals and active calls). They
 ///   have holes while the Mac sleeps, so intervals that overlap a stored gap are skipped
 ///   and the rate waits for fresh readings after the last gap.
 public enum ForecastHistory: String, CaseIterable, Equatable, Sendable {

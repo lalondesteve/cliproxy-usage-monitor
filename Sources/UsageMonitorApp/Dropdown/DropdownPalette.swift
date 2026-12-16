@@ -1,29 +1,46 @@
 import SwiftUI
 
-/// How one bar of the overlap line is filled.
+/// How a seat's swatch or tick is colored.
 enum BarStyle: Equatable, Sendable {
-    /// The account's own color (`GaugeBar.colorIndex`). No grey: a seat that can't
-    /// take traffic is a tick at 0 in its own color (`overlapRects`).
+    /// The account's own color (`GaugeBar.colorIndex`).
     case series(Int)
 }
 
-/// Text and track tones from docs/mockups/gauges-overlap.html, one set per color
-/// scheme; the account colors are the user's four (2026-11-23), the same in both. Resolved from the SwiftUI color scheme rather than
-/// dynamic NSColors, so offscreen renders get the same colors as the popover.
+/// The dropdown's tones, one set per color scheme, from the pool-bar proposal the user
+/// approved (2026-12-16). The account colors are the user's four (2026-11-23), the same
+/// in both schemes. Resolved from the SwiftUI color scheme rather than dynamic NSColors,
+/// so offscreen renders get the same colors as the popover.
 struct DropdownPalette: Sendable {
     let surface: Color
     let textPrimary: Color
     let textSecondary: Color
     let textMuted: Color
+    /// The empty part of the pool bar.
     let track: Color
-    /// The recessed line: the channel, the shadow under its top edge, its rim and the
-    /// light lip under it.
-    let groove: Color
-    let grooveShadow: Color
-    let grooveRim: Color
-    let grooveLip: Color
+    /// The pool share: healthy, low (usable at or under 15%, or a lockout within the
+    /// hour). Stale is `fill` at `staleOpacity`.
+    let fill: Color
+    let fillLow: Color
+    let staleOpacity: Double
+    /// Hatching: `rangeHatch` over the unknown part of a partly known pool (with a
+    /// `rangeEdge` line at its upper end), `unknownHatch` over a pool with no reading.
+    let rangeHatch: Color
+    let rangeEdge: Color
+    let unknownHatch: Color
+    /// The 1 pt ring around each seat tick, so a blue tick stays crisp on the blue fill.
+    let tickHalo: Color
+    let paceCaret: Color
+    let divider: Color
+    /// Behind a provider section while the pointer is on it.
+    let hoverBackground: Color
+    let ok: Color
     let warning: Color
     let error: Color
+    /// Pill backgrounds for `ok`, `warning`, `error` and muted badges.
+    let okBackground: Color
+    let warningBackground: Color
+    let errorBackground: Color
+    let mutedBackground: Color
     /// Orange, blue, green, purple. Higher indexes get derived colors
     /// (`seriesColor`), so two accounts never share one.
     let series: [Color]
@@ -32,21 +49,31 @@ struct DropdownPalette: Sendable {
     let derivedBrightness: Double
 
     static let light = DropdownPalette(
-        surface: hex(0xFCFCFB), textPrimary: hex(0x0B0B0B), textSecondary: hex(0x52514E),
-        textMuted: hex(0x8A8984), track: hex(0xE9E8E4),
-        groove: hex(0xDAD8D2), grooveShadow: .black.opacity(0.22), grooveRim: .black.opacity(0.12),
-        grooveLip: .white.opacity(0.9),
-        warning: hex(0xB25E00), error: hex(0xC4302B),
+        surface: hex(0xFCFCFB), textPrimary: hex(0x111110), textSecondary: hex(0x52514E),
+        textMuted: hex(0x7C7B75), track: hex(0xE6E5E0),
+        fill: hex(0x4C6FA8), fillLow: hex(0xB86A35), staleOpacity: 0.42,
+        rangeHatch: hex(0x4C6FA8).opacity(0.22), rangeEdge: hex(0x6EA1F7).opacity(0.35),
+        unknownHatch: .black.opacity(0.13),
+        tickHalo: hex(0xFCFCFB), paceCaret: hex(0x32312F),
+        divider: .black.opacity(0.08), hoverBackground: .black.opacity(0.032),
+        ok: hex(0x1E8747), warning: hex(0xB35E00), error: hex(0xC4302B),
+        okBackground: hex(0x1E8747).opacity(0.10), warningBackground: hex(0xB35E00).opacity(0.11),
+        errorBackground: hex(0xC4302B).opacity(0.11), mutedBackground: .black.opacity(0.055),
         series: accountColors,
         derivedSaturation: 0.78, derivedBrightness: 0.80
     )
 
     static let dark = DropdownPalette(
-        surface: hex(0x1A1A19), textPrimary: hex(0xF0EFEC), textSecondary: hex(0xC3C2B7),
-        textMuted: hex(0x8F8E86), track: hex(0x2E2E2C),
-        groove: hex(0x141924), grooveShadow: .black.opacity(0.65), grooveRim: .black.opacity(0.35),
-        grooveLip: .white.opacity(0.08),
-        warning: hex(0xE0A040), error: hex(0xEF6B64),
+        surface: hex(0x1C1C1B), textPrimary: hex(0xF1F0EC), textSecondary: hex(0xBAB8AE),
+        textMuted: hex(0x84837B), track: hex(0x2B2B29),
+        fill: hex(0x4F6A98), fillLow: hex(0x9A5B38), staleOpacity: 0.45,
+        rangeHatch: hex(0x4F6A98).opacity(0.26), rangeEdge: hex(0x6EA1F7).opacity(0.35),
+        unknownHatch: .white.opacity(0.14),
+        tickHalo: hex(0x1C1C1B), paceCaret: hex(0xDEDDD6),
+        divider: .white.opacity(0.08), hoverBackground: .white.opacity(0.045),
+        ok: hex(0x5EC27A), warning: hex(0xE5A33D), error: hex(0xEF6B64),
+        okBackground: hex(0x5EC27A).opacity(0.13), warningBackground: hex(0xE5A33D).opacity(0.14),
+        errorBackground: hex(0xEF6B64).opacity(0.15), mutedBackground: .white.opacity(0.07),
         series: accountColors,
         derivedSaturation: 0.72, derivedBrightness: 0.86
     )
@@ -60,6 +87,34 @@ struct DropdownPalette: Sendable {
     func fill(_ style: BarStyle) -> Color {
         switch style {
         case .series(let index): seriesColor(index)
+        }
+    }
+
+    /// The pool bar's fill for `tone`.
+    func fill(_ tone: PoolBar.Tone) -> Color {
+        switch tone {
+        case .healthy: fill
+        case .stale: fill.opacity(staleOpacity)
+        case .low: fillLow
+        }
+    }
+
+    func text(_ tone: Tone) -> Color {
+        switch tone {
+        case .normal: textPrimary
+        case .muted: textMuted
+        case .ok: ok
+        case .warning: warning
+        case .error: error
+        }
+    }
+
+    func badgeBackground(_ tone: Tone) -> Color {
+        switch tone {
+        case .ok: okBackground
+        case .warning: warningBackground
+        case .error: errorBackground
+        case .normal, .muted: mutedBackground
         }
     }
 
@@ -82,4 +137,9 @@ struct DropdownPalette: Sendable {
               green: Double((v >> 8) & 0xFF) / 255,
               blue: Double(v & 0xFF) / 255)
     }
+}
+
+/// The semantic color of a piece of text or a badge.
+enum Tone: Equatable, Sendable {
+    case normal, muted, ok, warning, error
 }

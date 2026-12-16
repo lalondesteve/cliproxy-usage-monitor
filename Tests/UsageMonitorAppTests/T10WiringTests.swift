@@ -14,15 +14,16 @@ struct T10WiringTests {
     static let fixtures = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent()
         .appendingPathComponent("UsageCoreTests/Fixtures/synthetic")
-    static let ocgoA = URL(string: "http://127.0.0.1:8320")!
-    static let ocgoB = URL(string: "http://127.0.0.1:9320")!
+    static let cliproxyA = URL(string: "http://127.0.0.1:8317")!
+    static let cliproxyB = URL(string: "http://127.0.0.1:9317")!
 
     /// A wired coordinator and pipeline over fakes. Call `stop()` at the end.
     @MainActor
     final class Harness {
         let suite = T9cDefaults()
         let secrets: T9cFakeSecretStore
-        let transport = T10Transport()
+        let transport = T10CountingTransport(FixtureDirectoryTransport(
+            directory: T10WiringTests.fixtures.appendingPathComponent("T10")))
         let clock = T10Clock(Date(timeIntervalSince1970: 1_795_348_800))   // 2026-11-22T12:00:00Z
         let database = FileManager.default.temporaryDirectory
             .appendingPathComponent("T10-\(UUID().uuidString).sqlite")
@@ -31,7 +32,7 @@ struct T10WiringTests {
         let pipeline: AppPipeline
         let control: T10ForwardingControl
 
-        init(settings: AppSettings, secrets: [Keychain.Account: String] = [.ocgoToken: "go-token"]) throws {
+        init(settings: AppSettings, secrets: [Keychain.Account: String] = [.cliproxyKey: "cliproxy-key"]) throws {
             self.secrets = T9cFakeSecretStore(secrets)
             let store = SettingsStore(defaults: suite.defaults)
             try store.save(settings)
@@ -50,73 +51,66 @@ struct T10WiringTests {
     }
 
     @Test func publishedModelReachesTheStatusItemTitle() async throws {
-        let h = try Harness(settings: AppSettings(ocgoURL: Self.ocgoA))
+        let h = try Harness(settings: AppSettings(cliproxyURL: Self.cliproxyA))
         defer { h.stop() }
-        h.transport.ocgoBody = try Data(contentsOf: Self.fixtures.appendingPathComponent("T1/ocgo-status.json"))
 
         await h.pipeline.coordinator.tick()
-        try await t9cWait("Go title") { h.presenter.titles[.go] == "48%" }   // (48 + 60 + 36) / 3
-        #expect(h.presenter.titles.keys.sorted { $0.rawValue < $1.rawValue } == [.go])
-        #expect(h.presenter.last?.sources[.cliproxy] == .notConfigured)
-        // The coordinator polled the saved URL with the Keychain token.
-        let request = try #require(h.transport.requests.first)
-        #expect(request.url?.host == "127.0.0.1" && request.url?.port == 8320)
-        #expect(request.url?.path == "/_ocgo/status")
-        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer go-token")
+        try await t9cWait("provider titles") { h.presenter.titles == [.claude: "40-73%", .codex: "75%"] }
+        #expect(h.presenter.last?.sources[.cliproxy] == .ok(at: h.clock.now))
+        let request = try #require(h.transport.requests.first { $0.url?.path == CliproxyPaths.credentials })
+        #expect(request.url?.host == "127.0.0.1" && request.url?.port == 8317)
+        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer cliproxy-key")
     }
 
-    @Test func savingANewOcgoURLCallsConfigChangedAndPollsIt() async throws {
-        let h = try Harness(settings: AppSettings(ocgoURL: Self.ocgoA))
+    @Test func savingANewCliproxyURLCallsConfigChangedAndPollsIt() async throws {
+        let h = try Harness(settings: AppSettings(cliproxyURL: Self.cliproxyA))
         defer { h.stop() }
-        h.transport.ocgoBody = try Data(contentsOf: Self.fixtures.appendingPathComponent("T1/ocgo-status.json"))
         await h.pipeline.coordinator.tick()
-        try await t9cWait("first model") { h.presenter.titles[.go] == "48%" }
+        try await t9cWait("first model") { h.presenter.titles[.codex] == "75%" }
 
         let model = Wiring.makeSetupModel(settings: h.env.settingsStore.load()!, env: h.env, pollControl: h.control)
         var saved: [AppSettings] = []
         model.onSaved = { settings, _ in saved.append(settings) }
         await model.load()
-        model.form.ocgoURL = Self.ocgoB.absoluteString
+        model.form.cliproxyURL = Self.cliproxyB.absoluteString
         h.clock.advance(60)
         await model.save()
 
         #expect(model.saveState == .saved)
-        #expect(await h.control.calls == [.configChanged(.ocgo)])
-        #expect(saved.map(\.ocgoURL) == [Self.ocgoB])
-        #expect(h.env.settingsStore.load()?.ocgoURL == Self.ocgoB)
+        #expect(await h.control.calls == [.configChanged(.cliproxy)])
+        #expect(saved.map(\.cliproxyURL) == [Self.cliproxyB])
+        #expect(h.env.settingsStore.load()?.cliproxyURL == Self.cliproxyB)
         // configChanged re-read the saved settings and polled the new URL at once.
-        let last = try #require(h.transport.requests.last)
-        #expect(last.url?.port == 9320)
-        #expect(h.transport.requests.count == 2)
-        #expect(last.value(forHTTPHeaderField: "Authorization") == "Bearer go-token")
+        let last = try #require(h.transport.requests.last { $0.url?.path == CliproxyPaths.credentials })
+        #expect(last.url?.port == 9317)
+        #expect(h.transport.count(CliproxyPaths.credentials) == 2)
+        #expect(last.value(forHTTPHeaderField: "Authorization") == "Bearer cliproxy-key")
         try await t9cWait("model after save") { h.presenter.last?.generatedAt == h.clock.now }
-        #expect(h.presenter.titles[.go] == "48%")
+        #expect(h.presenter.titles[.codex] == "75%")
     }
 
-    @Test func clearingTheOcgoURLHidesTheGoRow() async throws {
-        let h = try Harness(settings: AppSettings(ocgoURL: Self.ocgoA))
+    @Test func clearingTheCliproxyURLHidesTheProviderRows() async throws {
+        let h = try Harness(settings: AppSettings(cliproxyURL: Self.cliproxyA))
         defer { h.stop() }
-        h.transport.ocgoBody = try Data(contentsOf: Self.fixtures.appendingPathComponent("T1/ocgo-status.json"))
         await h.pipeline.coordinator.tick()
-        try await t9cWait("first model") { h.presenter.titles[.go] == "48%" }
+        try await t9cWait("first model") { h.presenter.titles[.codex] == "75%" }
 
         let model = Wiring.makeSetupModel(settings: h.env.settingsStore.load()!, env: h.env, pollControl: h.control)
         await model.load()
-        model.form.ocgoURL = ""
-        model.form.ocgoToken.value = ""
+        model.form.cliproxyURL = ""
+        model.form.cliproxyKey.value = ""
         await model.save()
 
         #expect(model.saveState == .saved)
-        #expect(await h.control.calls == [.configChanged(.ocgo)])
-        try await t9cWait("Go row hidden") { h.presenter.last?.sources[.ocgo] == .notConfigured }
+        #expect(await h.control.calls == [.configChanged(.cliproxy)])
+        try await t9cWait("rows hidden") { h.presenter.last?.sources[.cliproxy] == .notConfigured }
         #expect(h.presenter.titles.isEmpty)
-        #expect(h.presenter.last?.row(.go) == nil)
-        #expect(h.transport.requests.count == 1, "no request once ocgo isn't configured")
-        #expect(h.secrets.stored[.ocgoToken] == nil)
+        #expect(h.transport.count(CliproxyPaths.credentials) == 1)
+        #expect(h.secrets.stored[.cliproxyKey] == nil)
     }
 
     @Test func menubarStyleOnlySaveCallsNoPollControl() async throws {
-        let h = try Harness(settings: AppSettings(ocgoURL: Self.ocgoA))
+        let h = try Harness(settings: AppSettings(cliproxyURL: Self.cliproxyA))
         defer { h.stop() }
         let model = Wiring.makeSetupModel(settings: h.env.settingsStore.load()!, env: h.env, pollControl: h.control)
         var styles: [MenubarStyle] = []
@@ -135,20 +129,19 @@ struct T10WiringTests {
         let secrets = T9cFakeSecretStore([.cliproxyKey: "k"])
         let settings = AppSettings(cliproxyURL: url)
         // The URL exactly as saved, so a Settings Test of the saved values matches it.
-        #expect(Wiring.savedConfig(.cliproxy, settings: settings, secrets: secrets)
+        #expect(Wiring.savedConfig(settings: settings, secrets: secrets)
             == SourceConfig(url: url, secret: "k"))
-        #expect(Wiring.savedConfig(.ocgo, settings: settings, secrets: secrets) == nil)
 
         // No URL: no Keychain read at all (a read could block on a prompt).
         let gated = T9cFakeSecretStore([.cliproxyKey: "k"])
         let gate = gated.holdNextRead()
-        #expect(Wiring.savedConfig(.cliproxy, settings: AppSettings(), secrets: gated) == nil)
+        #expect(Wiring.savedConfig(settings: AppSettings(), secrets: gated) == nil)
         #expect(!gate.hasArrived)
         gate.release()
 
         // An unreadable secret polls without one (cliproxy then sends nothing).
         secrets.failReads(.cliproxyKey)
-        #expect(Wiring.savedConfig(.cliproxy, settings: settings, secrets: secrets)
+        #expect(Wiring.savedConfig(settings: settings, secrets: secrets)
             == SourceConfig(url: url, secret: nil))
     }
 
@@ -175,8 +168,8 @@ struct T10WiringTests {
         let model = try #require(await coordinator.model)
         var display = StatusDisplay()
         display.show(model)
-        // Synthetic EXPECTED.md: Claude 40-73.3, Codex 75, Go 55 (usable 5-hour).
-        #expect(display.entries.map(\.text) == ["40-73%", "75%", "55%"])
+        // Synthetic EXPECTED.md: Claude 40-73.3, Codex 75 (usable 5-hour).
+        #expect(display.entries.map(\.text) == ["40-73%", "75%"])
     }
 
     static func removeFixtureSuite() {
@@ -197,12 +190,12 @@ struct T10WiringTests {
         let coordinator = Wiring.makeCoordinator(env)
         let (power, powerInput) = AsyncStream.makeStream(of: PowerEvent.self)
         let run = Task { await coordinator.run(power: power) }
-        try await t9cWait("first tick") { counter.count(OcgoPaths.status) == 1 }
+        try await t9cWait("first tick") { counter.count(CliproxyPaths.credentials) == 1 }
         try await Task.sleep(for: .milliseconds(300))
         run.cancel()
         powerInput.finish()
         await run.value
-        #expect(counter.count(OcgoPaths.status) == 1)
+        #expect(counter.count(CliproxyPaths.credentials) == 1)
     }
 
     @Test func offsetSchedulerWaitsAgainstTheShiftedClock() async throws {
@@ -254,14 +247,11 @@ struct T10WiringTests {
             StatusItemController.statusLine(for: DashboardModel(generatedAt: at, rows: [], sources: sources),
                                             timeZone: utc)
         }
-        #expect(line([.cliproxy: .notConfigured, .ocgo: .notConfigured]) == "Not configured")
-        #expect(line([.cliproxy: .authStopped(.unauthorized), .ocgo: .ok(at: at)])
-                == "cliproxy: stopped, management key rejected · ocgo-proxy: updated \(time)")
-        #expect(line([.cliproxy: .notConfigured, .ocgo: .failing(.timeout, since: at)])
-                == "ocgo-proxy: failing since \(time), timed out")
-        #expect(line([.ocgo: .authStopped(.unauthorized)])
-                == "cliproxy: waiting for the first poll · ocgo-proxy: stopped, token rejected")
-        #expect(!line([.ocgo: .ok(at: at)]).contains("no data"))
+        #expect(line([.cliproxy: .notConfigured]) == "Not configured")
+        #expect(line([.cliproxy: .authStopped(.unauthorized)]) == "cliproxy: stopped, management key rejected")
+        #expect(line([.cliproxy: .failing(.timeout, since: at)]) == "cliproxy: failing since \(time), timed out")
+        #expect(line([.cliproxy: .ok(at: at)]) == "cliproxy: updated \(time)")
+        #expect(line([:]) == "cliproxy: waiting for the first poll")
     }
 
     @Test func fixtureTransportRoutesByPath() async throws {
@@ -270,7 +260,6 @@ struct T10WiringTests {
         #expect(ok.statusCode == 200)
         let (_, missing) = try await t.send(URLRequest(url: URL(string: "http://x/v0/management/auth-files")!))
         #expect(missing.statusCode == 404)
-        #expect(!FixtureDirectoryTransport(directory: Self.fixtures.appendingPathComponent("T7")).serves(OcgoPaths.status))
     }
 
     @Test func powerEventsAreStampedWhenTheyArrive() async throws {
@@ -305,40 +294,20 @@ final class T10Presenter: DashboardPresenting {
     }
 }
 
-/// Serves `/_ocgo/status` from `ocgoBody`, 404 otherwise, and records every request.
-final class T10Transport: HTTPTransport, @unchecked Sendable {
-    private let lock = NSLock()
-    private var _requests: [URLRequest] = []
-    private var _ocgoBody = Data()
-
-    var requests: [URLRequest] { lock.withLock { _requests } }
-    var ocgoBody: Data {
-        get { lock.withLock { _ocgoBody } }
-        set { lock.withLock { _ocgoBody = newValue } }
-    }
-
-    func send(_ r: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        let body = lock.withLock { () -> Data? in
-            _requests.append(r)
-            return r.url?.path == "/_ocgo/status" ? _ocgoBody : nil
-        }
-        return (body ?? Data("404 page not found".utf8),
-                HTTPURLResponse(url: r.url!, statusCode: body == nil ? 404 : 200, httpVersion: nil, headerFields: nil)!)
-    }
-}
-
-/// Counts requests by path, then forwards them.
+/// Records requests, then forwards them.
 final class T10CountingTransport: HTTPTransport, @unchecked Sendable {
     private let base: any HTTPTransport
     private let lock = NSLock()
-    private var paths: [String] = []
+    private var recorded: [URLRequest] = []
 
     init(_ base: any HTTPTransport) { self.base = base }
 
-    func count(_ path: String) -> Int { lock.withLock { paths.filter { $0 == path }.count } }
+    var requests: [URLRequest] { lock.withLock { recorded } }
+
+    func count(_ path: String) -> Int { requests.filter { $0.url?.path == path }.count }
 
     func send(_ r: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        lock.withLock { paths.append(r.url?.path ?? "") }
+        lock.withLock { recorded.append(r) }
         return try await base.send(r)
     }
 }

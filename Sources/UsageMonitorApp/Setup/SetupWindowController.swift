@@ -11,14 +11,14 @@ import UsageCore
 ///     let settings = store.load() ?? AppSettings()
 ///     let model = SetupModel(settings: settings, saver: SettingsSaver(
 ///         settingsStore: store, secrets: Keychain(), pollControl: coordinator))
-///     model.onSaved = { settings, _ in /* menubar style, ocgoConfigured */ }
+///     model.onSaved = { settings, _ in /* apply menubar style */ }
 ///     setupWindow = SetupWindowController(model: model)
 ///     if SetupWindowController.needsSetup(settings: settings) { setupWindow.present() }
 @MainActor
 final class SetupWindowController: NSWindowController {
-    /// First launch, or no source has a URL yet.
+    /// First launch, or cliproxy has no URL yet.
     nonisolated static func needsSetup(settings: AppSettings) -> Bool {
-        !SourceKind.allCases.contains { settings.isConfigured($0) }
+        settings.cliproxyURL == nil
     }
 
     let model: SetupModel

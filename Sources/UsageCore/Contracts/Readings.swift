@@ -2,7 +2,7 @@ import Foundation
 
 /// What sources emit and the store persists: keyed by credential file, never by a
 /// resolved account. `fileKey` is the credential list's `id` (its file name), which
-/// the fork's quota/history `account.id` also uses; for ocgo, the account name.
+/// the fork's quota/history `account.id` also uses.
 public struct SourceReading: Codable, Equatable, Hashable, Sendable {
     public let provider: Provider
     public let fileKey: String

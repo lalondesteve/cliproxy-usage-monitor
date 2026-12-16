@@ -19,6 +19,7 @@ struct T6bLiveSemanticsTests {
     static let capturedAt = T6bTime.instant("2026-11-23T03:16:02Z")
     let sourceConfig = SourceConfig(url: URL(string: "http://cliproxy.test:8317")!, secret: "k")
 
+    static let antigravity6 = "antigravity-user-6@example.com.json"
     static let user4 = "claude-ea14e983-user-4@example.com.json"
     static let user1 = "claude-f5ae9dff-user-1@example.com.json"
     static let user5 = "claude-f5ae9dff-user-5@example.com.json"
@@ -148,35 +149,36 @@ struct T6bLiveSemanticsTests {
     @Test(.enabled(if: cliproxyCaptured, missing("cliproxy capture")))
     func credentialAccountsAsCaptured() async throws {
         let snapshot = try await cliproxySnapshot()
-        // files[0] is provider "antigravity": skipped. files[1...5] in order.
-        #expect(snapshot.accounts.map(\.fileKey) == [Self.user4, Self.user1, Self.user5,
-                                                     Self.codex2, Self.codex3])
+        // files[0] is provider "antigravity" (mapped to .gemini); files[1...5] follow in order.
+        #expect(snapshot.accounts.map(\.fileKey) == [Self.antigravity6, Self.user4, Self.user1,
+                                                     Self.user5, Self.codex2, Self.codex3])
         // files[*].email; files[*].disabled is false everywhere.
-        #expect(snapshot.accounts.map(\.email) == ["user-4@example.com", "user-1@example.com",
-                                                   "user-5@example.com", "user-2@example.com",
-                                                   "user-3@example.com"])
+        #expect(snapshot.accounts.map(\.email) == ["user-6@example.com", "user-4@example.com",
+                                                   "user-1@example.com", "user-5@example.com",
+                                                   "user-2@example.com", "user-3@example.com"])
         #expect(snapshot.accounts.allSatisfy { $0.enabled })
-        // files[*].success + failed: 5712+34, 7453+47, 5664+29, 450+2, 787+11.
-        #expect(snapshot.accounts.map(\.requestCounter) == [5746, 7500, 5693, 452, 798])
-        // files[*].priority: 10, 0, -10, 10, 0. files[1].weight is 1; the others have
+        // files[*].success + failed: 4+0, 5712+34, 7453+47, 5664+29, 450+2, 787+11.
+        #expect(snapshot.accounts.map(\.requestCounter) == [4, 5746, 7500, 5693, 452, 798])
+        // files[*].priority: unset (0), 10, 0, -10, 10, 0. files[1].weight is 1; the others have
         // no weight (default 1).
         #expect(snapshot.accounts.map(\.routing) == [
+            AccountRouting(priority: 0, weight: 1),
             AccountRouting(priority: 10, weight: 1), AccountRouting(priority: 0, weight: 1),
             AccountRouting(priority: -10, weight: 1), AccountRouting(priority: 10, weight: 1),
             AccountRouting(priority: 0, weight: 1),
         ])
-        #expect(snapshot.accounts.allSatisfy { $0.polledAt == nil && $0.pollError == nil })
     }
 
     /// T4b: identity is the seat (plan.md "Identity", "P0.4 as captured"). The two
     /// f5ae9dff files and the two Codex files sharing one chatgpt_account_id each give
-    /// two accounts: five seats from five files.
+    /// two accounts, alongside the Antigravity seat.
     @Test(.enabled(if: cliproxyCaptured, missing("cliproxy capture")))
     func capturedPairsAreSeparateSeats() async throws {
         let snapshot = try await cliproxySnapshot()
-        // File-name hash plus files[*].email; files[4,5].id_token.chatgpt_account_id
+        // Antigravity email; file-name hash plus files[*].email; files[4,5].id_token.chatgpt_account_id
         // plus files[4,5].email.
         #expect(snapshot.accounts.map(\.id) == [
+            AccountID(provider: .gemini, identity: "user-6@example.com"),
             AccountID(provider: .claude, identity: "ea14e983:user-4@example.com"),
             AccountID(provider: .claude, identity: "f5ae9dff:user-1@example.com"),
             AccountID(provider: .claude, identity: "f5ae9dff:user-5@example.com"),
@@ -267,58 +269,6 @@ struct T6bLiveSemanticsTests {
         // read: nothing in RoutingConfig holds it).
         #expect(try await cliproxySnapshot().routing
             == RoutingConfig(strategy: .weightedRoundRobin, sessionAffinity: true, forcedAccount: nil))
-    }
-
-    // MARK: - ocgo
-
-    @Test(.enabled(if: exists("ocgo-status.json"), missing("ocgo-status.json")))
-    func ocgoStatusAsCaptured() throws {
-        let s = try OcgoStatusParser.snapshot(from: try Self.data("ocgo-status.json"),
-                                              takenAt: Self.capturedAt).get()
-        // accounts[*].name; no forced_account key anywhere in the body.
-        #expect(s.accounts.map(\.fileKey) == ["team-a", "team-b", "extra"])
-        #expect(s.routing == RoutingConfig(strategy: .mostHeadroom, sessionAffinity: false,
-                                           forcedAccount: nil))
-        // accounts[0]: available false, exhausted true, exhausted_until
-        // 2026-11-30T21:54:01Z. accounts[1], [2]: available true.
-        #expect(s.accounts.map(\.unavailable) == [
-            [.exhausted(until: T6bTime.instant("2026-11-30T21:54:01Z"))], [], [],
-        ])
-        #expect(s.accounts.allSatisfy { $0.pollError == nil && $0.enabled })
-
-        let expected: [T6bExpected] = [
-            // accounts[0] polled_at 2026-11-23T03:14:11.573035212Z. windows.rolling ok 0
-            // 2026-11-23T08:14:11.53Z; weekly ok 0 2026-11-30T00:00:00Z; monthly
-            // "rate-limited" 100 2026-11-30T21:54:01Z.
-            .init(.go, "team-a", .fiveHour, used: 0, resets: "2026-11-23T08:14:11.53Z",
-                  observed: "2026-11-23T03:14:11.573035212Z"),
-            .init(.go, "team-a", .weekly, used: 0, resets: "2026-11-30T00:00:00Z",
-                  observed: "2026-11-23T03:14:11.573035212Z"),
-            .init(.go, "team-a", .monthly, used: 100, resets: "2026-11-30T21:54:01Z",
-                  observed: "2026-11-23T03:14:11.573035212Z"),
-            // accounts[1] polled_at 2026-11-23T03:14:11.542943569Z. rolling 0
-            // 2026-11-23T08:14:11.513Z; weekly 0 2026-11-30T00:00:00Z; monthly 67
-            // 2026-11-28T22:29:26Z.
-            .init(.go, "team-b", .fiveHour, used: 0, resets: "2026-11-23T08:14:11.513Z",
-                  observed: "2026-11-23T03:14:11.542943569Z"),
-            .init(.go, "team-b", .weekly, used: 0, resets: "2026-11-30T00:00:00Z",
-                  observed: "2026-11-23T03:14:11.542943569Z"),
-            .init(.go, "team-b", .monthly, used: 67, resets: "2026-11-28T22:29:26Z",
-                  observed: "2026-11-23T03:14:11.542943569Z"),
-            // accounts[2] polled_at 2026-11-23T03:14:11.548307801Z. rolling 2
-            // 2026-11-23T05:36:42Z; weekly 0 2026-11-30T00:00:00Z; monthly 11
-            // 2026-11-30T21:54:01Z.
-            .init(.go, "extra", .fiveHour, used: 2, resets: "2026-11-23T05:36:42Z",
-                  observed: "2026-11-23T03:14:11.548307801Z"),
-            .init(.go, "extra", .weekly, used: 0, resets: "2026-11-30T00:00:00Z",
-                  observed: "2026-11-23T03:14:11.548307801Z"),
-            .init(.go, "extra", .monthly, used: 11, resets: "2026-11-30T21:54:01Z",
-                  observed: "2026-11-23T03:14:11.548307801Z"),
-        ]
-        T6bExpected.match(s.readings, expected, source: .ocgo)
-        // polledAt is the reading time above.
-        #expect(T6bTime.close(s.accounts[0].polledAt ?? .distantPast,
-                              T6bTime.instant("2026-11-23T03:14:11.573035212Z")))
     }
 }
 
@@ -429,26 +379,6 @@ struct T6bLiveShapeTests {
     @Test func aRetryTimeAloneDoesntMakeACredentialUnavailable() throws {
         #expect(try snapshot(#""unavailable": false, "next_retry_after": "2026-11-23T04:20:12Z""#,
                              at: "2026-11-23T03:16:02Z").unavailable == [])
-    }
-
-    // MARK: ocgo "rate-limited"
-
-    @Test func ocgoRateLimitedWindowIsAReadingButNeedsAPercent() throws {
-        let body = Data("""
-            { "time": "2026-11-23T03:16:02Z", "accounts": [ {
-                "name": "team-a", "available": false, "exhausted": true,
-                "exhausted_until": "2026-11-30T21:54:01Z", "polled_at": "2026-11-23T03:14:11Z",
-                "windows": {
-                  "monthly": { "status": "rate-limited", "percent": 100, "resets_at": "2026-11-30T21:54:01Z" },
-                  "weekly": { "status": "rate-limited", "resets_at": "2026-11-30T00:00:00Z" },
-                  "rolling": { "status": "error", "percent": 0, "resets_at": "2026-11-23T08:14:11Z" } } } ] }
-            """.utf8)
-        let s = try OcgoStatusParser.snapshot(from: body, takenAt: T6bTime.instant("2026-11-23T03:16:02Z")).get()
-        #expect(s.readings == [
-            SourceReading(provider: .go, fileKey: "team-a", window: .monthly, usedPercent: 100,
-                          resetsAt: T6bTime.instant("2026-11-30T21:54:01Z"),
-                          observedAt: T6bTime.instant("2026-11-23T03:14:11Z"), source: .ocgo),
-        ])
     }
 }
 

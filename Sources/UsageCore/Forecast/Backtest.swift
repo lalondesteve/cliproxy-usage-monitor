@@ -12,7 +12,7 @@ import Foundation
 ///   `t` on the same store, so the burn rate only sees readings up to `t`.
 /// - Observations come from the accounts routing can use only: the enabled accounts
 ///   with a credential the simulation would route to (enabled, weight above 0 under
-///   weighted round-robin, no `outOfRotation`, `notForcedAccount` or
+///   weighted round-robin, no `outOfRotation` or
 ///   `upstreamUnavailable`), and only the forced account when one is set. Their reading
 ///   times give the span (first reading at or after the first replay time to the last
 ///   reading) and, with their reset times, the events below.
@@ -38,7 +38,7 @@ import Foundation
 /// - Each forecast is judged as far as the readings cover it (see `Outcome`).
 ///
 /// Accounts and routing are taken as they are now (the history keeps neither over
-/// time); `exhausted`, `coolingDown` and `upstreamUnavailable` describe now, not the
+/// time); `coolingDown` and `upstreamUnavailable` describe now, not the
 /// past, so the store-based `run` drops them.
 public enum Backtest {
     public static let tolerance: TimeInterval = 15 * 60
@@ -294,7 +294,7 @@ public enum Backtest {
     /// has now, at every `step` from `from` through `to`. `history` is the caller's
     /// choice; without one it is the fork's when the store's last history response
     /// served the provider (as T8 picks it), the app's own otherwise. Dynamic
-    /// unavailability (`exhausted`, `coolingDown`, `upstreamUnavailable`) is dropped.
+    /// unavailability (`coolingDown`, `upstreamUnavailable`) is dropped.
     public static func run(_ provider: Provider, store: any HistoryStore,
                            settings: PoolSettings = PoolSettings(), history: ForecastHistory? = nil,
                            from: Date, to: Date, step: TimeInterval = 300) throws -> Report {
@@ -303,7 +303,7 @@ public enum Backtest {
         let served = try store.forkProviderStates()[provider] == .served
         let accounts = ledger.accounts.filter { $0.id.provider == provider }.map(withoutDynamicUnavailability)
         return try run(provider, accounts: accounts, routing: ledger.routing, store: store,
-                       history: history ?? (provider != .go && served ? .fork : .local),
+                       history: history ?? (served ? .fork : .local),
                        at: times(from: from, to: to, step: step))
     }
 
@@ -323,7 +323,7 @@ public enum Backtest {
         let gaps = history == .local
             ? try store.gaps(since: from).filter { $0.end > from && $0.start < horizonEnd }.sorted { $0.start < $1.start }
             : []
-        let routable = routable(accounts, routing[provider == .go ? .ocgo : .cliproxy])
+        let routable = routable(accounts, routing[.cliproxy])
         let observations = observe(series, accounts: routable, from: first, gaps: gaps)
         let inRange = try store.readings(fileKeys: routable.flatMap { $0.credentials.map(\.fileKey) }, nil,
                                          from: first, to: last)
@@ -514,7 +514,7 @@ public enum Backtest {
 
     private static func withoutDynamicUnavailability(_ a: MergedAccount) -> MergedAccount {
         func keep(_ u: [Unavailability]) -> [Unavailability] {
-            u.filter { $0 == .outOfRotation || $0 == .notForcedAccount }
+            u.filter { $0 == .outOfRotation }
         }
         return MergedAccount(
             id: a.id, alias: a.alias, email: a.email, enabled: a.enabled,

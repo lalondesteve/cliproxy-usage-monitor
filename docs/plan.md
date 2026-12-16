@@ -175,8 +175,9 @@ subscription within a provider has the same plan.
 3. **Unknown stays unknown.** An account is unknown when it has never been read or
    its only readings failed. It is never counted as 0% or 100%. With unknown
    accounts the pooled number becomes a range, with each unknown at 0% and then at
-   100% ("41-74%"), and the row says "2 of 3 known". The overlap line draws only
-   known accounts. An old reading is not unknown: while cliproxy carries all of an
+   100% ("41-74%"), and the row says "2 of 3 seats known". The pool bar fills to
+   the lower bound and hatches up to the upper one; with nothing known it hatches
+   the whole track and says "Unknown". Only known accounts get a tick. An old reading is not unknown: while cliproxy carries all of an
    account's traffic, an idle account's quota changes only by resetting, so its last
    reading stands, shown with its age. A window past its `resets_at` counts as reset
    (100% left) only with proof that nothing used the account since the reset:
@@ -195,38 +196,57 @@ subscription within a provider has the same plan.
    weekly, Go weekly or monthly) or otherwise unavailable (cliproxy `unavailable`,
    ocgo `available: false`, cooling down, or not the `forced_account`) still shows its
    5-hour quota. In the
-   5-hour gauge, count it as 0 in "usable now" and draw it as a vertical tick at 0 in
-   its own color, as for a seat with nothing left (no grey anywhere; decided
-   2026-11-23). The weekly and monthly lines are overlap lines too, one bar per seat,
-   in the account colors #ff9e64, #7aa2f7, #9ece6a, #bb9af7. The menubar % and
-   the number beside the 5-hour line are the usable share; when it differs from the
-   raw quota, the row's hover card shows both ("usable 30%, quota 55%").
+   5-hour gauge, count it as 0 in "usable now" and draw it as a hollow tick at 0 in
+   its own color (no grey anywhere; decided 2026-11-23). The weekly and monthly
+   gauges are pool bars too, with one tick per seat, in the account colors #ff9e64,
+   #7aa2f7, #9ece6a, #bb9af7. The menubar % and the number beside the 5-hour bar are
+   the usable share; the 5-hour subtitle shows the raw quota ("55% raw quota"), and
+   the hover card shows both ("38% usable · 55% raw quota").
 5. **Next refill vs full recovery.** Accounts reset at different times. Report the
    next refill ("14:10, +27% of pool") and do not invent one pool reset time. The
    next refill is the first moment usable quota rises: evaluate it at each known
    5-hour reset, longer-window reset, block end and cooldown expiry. A blocked
    account's 5-hour reset alone isn't a refill; its block ending is.
-6. **Freshness on every number.** Show the age of each reading. Mark readings older
-   than a threshold.
+6. **Freshness on every number.** The dropdown footer gives one age, "Updated 2m
+   ago", from the oldest fresh reading. A row shows its own age only once it is
+   stale ("Stale 42m ago", and the bar dims). The hover card keeps each reading's
+   age. Source problems take the footer's left side ("cliproxy: unauthorized").
 
 ## Gauge design
 
-### Decision: the overlap line (E)
+### Decision: pool bar with per-account ticks
 
-Mockup: [docs/mockups/gauges-overlap.html](mockups/gauges-overlap.html), option E.
+Approved 2026-12-16 from `pool-bar-ticks-proposal.html`; it replaces the overlap
+line (E). Code: `Dropdown/PoolBar.swift`, `DropdownSections.swift`.
 
-- The line is the 0-100% scale. Each subscription is a bar from 0 to its remaining
-  %, all the same thickness, drawn on top of each other with the emptiest on top.
-  Reading left to right: the emptiest subscription's color up to its level, then the
-  next one's, then the fullest one's up to its level. Empty track after that.
-- Square ends; any rounding at most 1 px.
-- Dropdown (opened from the menubar item): one row per provider, one color per
-  subscription, the pooled % as the number beside the line, and under it, bottom
-  right, the time left before the next reset ("reset in 1h 35m", the next refill as
-  Pool rule 5 defines it, which also covers the case where every non-full
-  subscription is blocked; "reset in 5h" when every enabled subscription has full, usable 5-hour quota, since a new
-  window starts with the next request). Hover gives each subscription's %, refill
-  time and freshness.
+- The bar is the 0-100% scale: 10 pt high in a 16 pt shell, 2 pt corner radius. The
+  fill shows the pool: 5-hour usable, weekly quota, Antigravity remaining. Healthy
+  fill #4F6A98 on #2B2B29 (dark), #4C6FA8 on #E6E5E0 (light). Stale: the same fill
+  at about 45% opacity. Low (15% or less, or a lockout within the hour): #9A5B38
+  dark, #B86A35 light.
+- Unknown seats: the fill stops at the lower bound and a hatch runs to the upper
+  one. With nothing known the whole track is hatched, the number reads "Unknown"
+  and the subtitle "No 5h readings yet (0 of 3)".
+- Multi-seat pools get one tick per account in its color, about 2.5 pt wide and
+  3 pt past the bar on both sides, with a 1 pt surface-colored halo. A blocked seat
+  gets a hollow tick at 0. Ticks within about 2.2% of each other spread apart and
+  stay inside the bar. Single-account pools and Antigravity have no ticks.
+- Weekly: a pace caret (▾) above the bar, hidden while some seats are unknown. The
+  subtitle says "On pace", "Ahead of pace" or "Behind pace (50% of week left)"
+  (10-point tolerance), or a run-out warning when the forecast has one, and
+  "resets Thu 09:00" on the right.
+- Panel: 372 pt wide. A "SUBSCRIPTIONS / % REMAINING" caption, then one compact
+  section per provider with no seat rows: the name, a seat count and a status
+  badge where the worst state wins ("Out · back 14:20" or "Lockout 14:09" in red;
+  "1 seat blocked", "1 cooling down", "Stale 42m" or "Login needed" in amber;
+  "No 5h data" muted; "All full" or "OK" in green). Meters on a 48 | flex | 54
+  grid. The 5-hour subtitle gives the next refill ("Refill +22% in 50m (14:10)",
+  Pool rule 5, or "All seats ready") and the raw quota. Antigravity shows Gemini,
+  then its included Claude & GPT pool as 5h and Weekly. A footer gives source
+  problems and freshness (Pool rule 6).
+- Hover card per section: each seat's swatch (solid, hollow when blocked, muted
+  outline when unknown), %, email, reset and age, aligned in columns; "Blocked" in
+  amber, 0% in red, "—" for unknown. Then unclassified readings and the forecast.
 - Menubar: no line. Each provider's monochrome logo and its pooled 5-hour usable %
   (Pool rules 3 and 4), as tight as
   stays legible: 14 px glyph, 3 px to the number, 10 px between providers
@@ -238,12 +258,16 @@ Mockup: [docs/mockups/gauges-overlap.html](mockups/gauges-overlap.html), option 
     (generated by `scripts/glyphs.py`; ring and 4-arm versions were rejected). Clicking it expands the
     item into the normal logos and % for 3 s and opens the dropdown at the same time,
     then the item collapses. A click while expanded toggles the dropdown. Mockup: `docs/mockups/gauges-overlap.html`.
-- Known tradeoffs: the line reaches the fullest subscription while the number is
-  the pooled average; colors swap places when two subscriptions cross.
+- Tradeoff: ticks show where each seat is, but a cluster of near-equal seats reads
+  as a spread rather than exact values; the hover card has those.
 
 ### Rejected along the way
 
 All mockups are in `docs/mockups/`:
+
+- `gauges-overlap.html`, option E, the overlap line: shipped first, then replaced
+  by the pool bar. Its known tradeoffs: the line reached the fullest seat while the
+  number was the pooled mean, and colors swapped places when two seats crossed.
 
 - `gauges.html`: pool bar, ribbons and the stacked "runway" forecast chart. The
   runway stays a candidate for a detail or forecast view, not for the gauge.
@@ -392,7 +416,7 @@ shapes, not as proof that they work against our fork:
 |---|---|---|
 | 0. Verify | First, check whether the public ingress forwards `/v0/management/*` and `/v8/management/*`, and whether `allow-remote` is already on; block the paths at the ingress before enabling it. Read the fork's source on thearch (`internal/quota`, routes, listing fields). Check that the live VM serves `GET /v8/management/quota/history` with per-account windows. Call the management API and `/_ocgo/status` once from the Mac and save sanitized samples as test fixtures. Record the routing strategy, weights, priority tiers, session affinity and ocgo `forced_account`. Check that Go account names are distinct workspaces, and look for Claude credential pairs that are the same subscription (legacy and hashed names). Separately, replay T3's `auth-files` and `api-call` requests by hand to find why T3 showed no usage (route, `allow-remote`, TLS, or the provider refusing), and record the live `oauth/usage` and `wham/usage` payloads if they come back. | Management paths unreachable through the public ingress; fixtures for every payload Phase 1 reads (credential list, `quota/history` if served, `/_ocgo/status`, routing and config); per-account windows available from passive signals or `quota/history`. Phase 1 can start then. Turning on active calls waits for the T3 failure to be explained and for `api-call` fixtures |
 | 1. Core | Swift package: cliproxy and ocgo sources, normalization, dedupe, pool rules, SQLite history. Tests from the fixtures (equal-capacity pooling, duplicates, unknown accounts as a range, old readings and windows past their reset, Claude fraction units, a snapshot missing a window, zero-time resets, a Codex window with no length, blocked and unavailable accounts, an ocgo forced account, staggered resets, disabled accounts). | Pooled values match hand-computed ones on the fixtures; a test shows a 401 stops all cliproxy polling; SQLite history survives a restart and drops rows older than 30 days |
-| 2. Menubar app | Setup screen, Normal/Compact menubar item, dropdown with the overlap line (E) for 5-hour and weekly, reset countdowns, weekly pace, hover detail, freshness. | Runs on the Mac against the live proxies, and by hand: a Compact click expands it for 3 s and opens the dropdown at once; key and token survive a relaunch from the Keychain; without ocgo the Go row is hidden |
+| 2. Menubar app | Setup screen, Normal/Compact menubar item, dropdown with the pool bar and per-account ticks for 5-hour and weekly, refill times, weekly pace, hover detail, freshness. | Runs on the Mac against the live proxies, and by hand: a Compact click expands it for 3 s and opens the dropdown at once; key and token survive a relaunch from the Keychain; without ocgo the Go row is hidden |
 | 3. Forecast | Burn rate, 5-hour simulation and weekly run-out, shown as text in the dropdown. | Backtest per provider on the fork's history or the app's own. For routing the simulation models: a lockout and recovery reproduced within 15 min, and no lockout predicted for a stretch when the usable pool stayed above 0; if the history has no lockout, a timestamped fixture with a labeled lockout and recovery stands in. For routing it doesn't model (session affinity on): a test shows the lockout forecast is withheld |
 
 ### Phase 0 findings (capture of 2026-11-23T03:16:02Z)
@@ -509,7 +533,7 @@ openusage already reads CLIProxyAPI hubs with a management key and pools account
 on macOS, which is now the same setup as ours. What it lacks:
 
 - an ocgo-proxy source;
-- the overlap gauge, the reset countdown and the compact icon;
+- the pool bar with per-account ticks, the refill time and the compact icon;
 - pace and forecast on unified rows.
 
 Building our own is still the plan, but trying openusage on the Mac first is cheap and
@@ -525,6 +549,9 @@ alternative if ours stalls.
 - 2026-11-23, after P0.3: account identity is the seat. Claude uses the hash plus
   the email, Codex the `chatgpt_account_id` plus the email, because team seats share
   the key but not the quota (see "P0.4 as captured"). T4b implements it.
+- 2026-12-16: the dropdown gauge is the pool bar with per-account ticks, in a compact
+  panel with per-seat detail in the hover card (see Gauge design). Freshness moves
+  to the footer; rows show an age only when stale (Pool rule 6).
 
 ## Open questions
 

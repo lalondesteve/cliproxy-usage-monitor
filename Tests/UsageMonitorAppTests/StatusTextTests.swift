@@ -20,7 +20,7 @@ struct StatusTextTests {
     @Test func launchOptions() {
         let o = LaunchOptions.parse(["bin", "-NSDocumentRevisionsDebugMode", "YES",
                                      "--fixtures", "/tmp/capture", "--now", "2026-11-22T12:00:00Z",
-                                     "--debug-snapshot", "/tmp/item.png", "--ocgo-url", "http://h:8320"])
+                                     "--debug-snapshot", "/tmp/item.png", "--unknown", "value"])
         #expect(o.fixtures?.path == "/tmp/capture")
         #expect(o.now == ISO8601DateFormatter().date(from: "2026-11-22T12:00:00Z"))
         #expect(o.debugSnapshot?.path == "/tmp/item.png")
@@ -29,7 +29,6 @@ struct StatusTextTests {
     }
 
     @Test func debugTokenHasItsOwnKeychainAccount() {
-        #expect(Keychain.Account.debugTestToken.rawValue != Keychain.Account.ocgoToken.rawValue)
         #expect(Keychain.Account.debugTestToken.rawValue != Keychain.Account.cliproxyKey.rawValue)
     }
 }

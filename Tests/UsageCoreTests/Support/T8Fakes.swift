@@ -259,12 +259,10 @@ final class T8SpyLedger: LedgerUpdating, @unchecked Sendable {
 /// Several rigs can share one `db` to model a relaunch.
 struct T8Rig {
     static let cliproxyConfig = SourceConfig(url: URL(string: "https://cliproxy.test")!, secret: "saved-key")
-    static let ocgoConfig = SourceConfig(url: URL(string: "https://ocgo.test")!, secret: "token")
 
     let clock: T8Clock
     let log = T8Log()
     let cliproxy: T8FakeSource
-    let ocgo: T8FakeSource
     let fork: T8FakeFork
     let store: T8SpyStore
     let ledger: T8SpyLedger
@@ -275,18 +273,17 @@ struct T8Rig {
     let coordinator: PollCoordinator
 
     init(db: T5TempDatabase, at start: Date, withFork: Bool = true,
-         configs: [SourceKind: SourceConfig] = [.cliproxy: T8Rig.cliproxyConfig, .ocgo: T8Rig.ocgoConfig],
+         configs: [SourceKind: SourceConfig] = [.cliproxy: T8Rig.cliproxyConfig],
          settings: PoolSettings = PoolSettings(),
          scheduler: ((T8Clock) -> any PollScheduler)? = nil) throws {
         clock = T8Clock(start)
         cliproxy = T8FakeSource(.cliproxy, log: log, clock: clock)
-        ocgo = T8FakeSource(.ocgo, log: log, clock: clock)
         fork = T8FakeFork(log: log)
         store = T8SpyStore(try SQLiteHistoryStore(path: db.path, now: clock), log: log)
         ledger = T8SpyLedger(Ledger(store: store, settings: settings), log: log)
         let box = T8Box(configs)
         self.configs = box
-        let sources: [SourceKind: T8FakeSource] = [.cliproxy: cliproxy, .ocgo: ocgo]
+        let sources: [SourceKind: T8FakeSource] = [.cliproxy: cliproxy]
         let fork = self.fork
         let setup = PollSetup(
             savedConfig: { box.get[$0] },

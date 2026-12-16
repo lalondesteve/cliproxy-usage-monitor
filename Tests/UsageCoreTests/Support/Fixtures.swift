@@ -21,3 +21,10 @@ func date(_ s: String) -> Date {
     f.formatOptions = [.withInternetDateTime]
     return f.date(from: s)!
 }
+
+extension Result {
+    var failureValue: Failure? {
+        if case .failure(let e) = self { return e }
+        return nil
+    }
+}

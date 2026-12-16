@@ -15,8 +15,7 @@ private func claudeSnapshot(at now: Date, used: Double) -> SourceSnapshot {
         source: .cliproxy, takenAt: now,
         accounts: [AccountSnapshot(id: claudeID, fileKey: claudeFile, email: "a@example.com",
                                    enabled: true, unavailable: [], requestCounter: 100,
-                                   routing: AccountRouting(priority: 0, weight: 1),
-                                   polledAt: nil, pollError: nil)],
+                                   routing: AccountRouting(priority: 0, weight: 1))],
         readings: [SourceReading(provider: .claude, fileKey: claudeFile, window: .fiveHour,
                                  usedPercent: used, resetsAt: t11d("15:00"), observedAt: now,
                                  source: .passive)],
@@ -85,8 +84,7 @@ struct T11dPipelineTests {
             let s = claudeSnapshot(at: now, used: 10 + steps)
             let codex = AccountSnapshot(id: codexID, fileKey: codexFile, email: "b@example.com",
                                         enabled: true, unavailable: [], requestCounter: 50,
-                                        routing: AccountRouting(priority: 0, weight: 1),
-                                        polledAt: nil, pollError: nil)
+                                        routing: AccountRouting(priority: 0, weight: 1))
             let reading = SourceReading(provider: .codex, fileKey: codexFile, window: .fiveHour,
                                         usedPercent: 30 + 0.5 * steps, resetsAt: t11d("15:00"),
                                         observedAt: now, source: .passive)
@@ -170,12 +168,10 @@ struct T11dSessionAffinityPipelineTests {
 
     @Test func sessionAffinityOnWithholdsTheLockoutForecast() async throws {
         let on = try await publish(config: Data(#"{"routing": {"strategy": "round-robin", "session-affinity": true}}"#.utf8))
-        #expect(on.rows.map(\.provider) == [.claude, .codex, .go])
+        #expect(on.rows.map(\.provider) == [.claude, .codex])
         for p in [Provider.claude, .codex] {
             #expect(on.row(p)?.forecast?.lockout == .withheld(reason: "session affinity is on"), "\(p)")
         }
-        // ocgo's routing has no session affinity: one reading per account, no rate yet.
-        #expect(on.row(.go)?.forecast?.lockout == .insufficientData)
 
         // The capture as is (affinity off): the same rows aren't withheld.
         let off = try await publish(config: nil)

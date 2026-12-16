@@ -1,7 +1,7 @@
 # Expected pooled values
 
 Worked out by hand from the live capture in this folder and the rules in
-docs/plan.md ("Pool rules", "Reading passive signals", "Reading the status",
+docs/plan.md ("Pool rules", "Reading passive signals",
 "Identity", with the seat identity decided after the capture: key plus
 email). Nobody ran the app's code to get these numbers. The format is the one
 described in `Fixtures/synthetic/T10/EXPECTED.md`.
@@ -14,9 +14,6 @@ as of: 2026-11-23T03:16:02Z
 | claude   | weekly  | 3/3   | 72.3      |           |
 | codex    | 5h      | 2/2   | 60        | 60        |
 | codex    | weekly  | 2/2   | 66.5      |           |
-| go       | 5h      | 3/3   | 99.3      | 66        |
-| go       | weekly  | 3/3   | 100       |           |
-| go       | monthly | 3/3   | 40.7      |           |
 
 No identity alias is set. The capture has no legacy `claude-<email>.json` file and no
 pair that plan.md asks Phase 0 to confirm.
@@ -36,7 +33,6 @@ Accounts that count:
   so Codex has 2 accounts.
 - The fork's `accounts[]` also lists three `claude:apikey:*` entries. None is in the
   credential list, so none is an account.
-- Go has three account names: `team-a`, `team-b`, `extra`.
 - Routing is `weighted-round-robin` with session affinity on. Every weight is 1 (the
   field is 1 on user-4 and missing elsewhere, and the default is 1), so no credential
   is out of rotation. Priorities (10, 0, -10) don't change who counts.
@@ -55,11 +51,6 @@ or the fork, whichever is newer.
   57, resets 2026-11-24T02:11:16Z). user-3: the fork read it at 03:13:03.679 (short
   26, resets 03:22:46; weekly 76). Both passive readings (03:12:44 and 01:54:09) are
   older. Both files are available.
-- Go, polled at 03:14:11: `team-a` rolling 0 used, weekly 0 used, monthly
-  `status: "rate-limited"` at 100 percent used (a rate-limited window is read: it is
-  the limit team-a hit, and `exhausted_until` equals its reset), `available: false`.
-  `team-b` rolling 0, weekly 0, monthly 67 used, available. `extra` rolling 2,
-  weekly 0, monthly 11 used, available. No `forced_account`.
 
 Rows:
 
@@ -69,18 +60,13 @@ Rows:
 - Codex 5h: (94 + 26) / 2 = 60. Both seats are available and neither weekly window
   is empty, so usable is 60.
 - Codex weekly: (57 + 76) / 2 = 66.5.
-- Go 5h: (100 + 100 + 98) / 3 = 99.3. Usable counts `team-a` as 0:
-  (0 + 100 + 98) / 3 = 66.
-- Go weekly: (100 + 100 + 100) / 3 = 100.
-- Go monthly: (0 + 33 + 89) / 3 = 40.7.
 
 No window is past its reset at 03:16:02. The nearest resets are Claude user-5's 5h
 window at 03:20:00 and Codex user-3's at 03:22:46. Pool rule 3's reset proof is
 therefore never needed.
 
 History choice: the fork serves `quota/history`, and its Claude and Codex accounts
-have `status: "ok"`, so both providers use the fork's history. Go uses the app's own
-readings.
+have `status: "ok"`, so both providers use the fork's history.
 
 ## Identity
 
@@ -99,5 +85,3 @@ Other readings that plan.md leaves open for this capture:
   would give 72.
 - The passive reading for `ea14e983` is stamped 03:16:02.119, which is 119 ms after
   the capture time above. The table still uses it.
-- Go `team-a` monthly is `rate-limited` at 100 percent. Treating a non-`ok` window as
-  unknown (plan.md before the capture) would give 2/3 known and the range 40.7-74.

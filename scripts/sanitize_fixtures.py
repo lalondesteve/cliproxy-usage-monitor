@@ -260,9 +260,8 @@ def dumps(doc):
 def sanitize_documents(docs, secrets=()):
     """docs: {name: parsed JSON}. Returns {name: sanitized JSON}. Raises ValueError on leak.
 
-    secrets: strings that must not appear in any decoded key or value of the output
-    (the management key and ocgo token), checked after JSON decoding so an escaped
-    form like k\\"x still counts.
+    secrets: strings such as the management key that must not appear in the output.
+    Check decoded keys and values so escaped forms count too.
     """
     secrets = [x for x in secrets if x]
     s = Sanitizer([docs[name] for name in sorted(docs)])
@@ -274,7 +273,7 @@ def sanitize_documents(docs, secrets=()):
         for path in find_token_keys(doc):
             problems.append("%s: token-like key at %s" % (name, path))
         if find_secrets(doc, secrets):
-            problems.append("%s: contains the management key or ocgo token" % name)
+            problems.append("%s: contains an input secret" % name)
     if problems:
         raise ValueError("refusing to write, sanitized output still leaks:\n  " + "\n  ".join(problems))
     return out

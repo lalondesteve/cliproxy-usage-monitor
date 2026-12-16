@@ -3,8 +3,8 @@ import Foundation
 /// Command-line options, for development only. Unknown arguments (such as the ones
 /// macOS adds when it launches an app) are ignored.
 struct LaunchOptions: Equatable {
-    /// A capture folder (the layout of `Tests/UsageCoreTests/Fixtures/live/`) that both
-    /// sources read instead of the network. Settings, secrets and history then stay
+    /// A capture folder (the layout of `Tests/UsageCoreTests/Fixtures/live/`) that CLIProxy
+    /// reads instead of the network. Settings, secrets and history then stay
     /// out of UserDefaults.standard, the Keychain and Application Support.
     var fixtures: URL?
     /// Pins the clock (RFC 3339), e.g. to a capture's time. Used with `--fixtures`.

@@ -20,11 +20,11 @@ import Testing
 ///     | provider | window | known | quota   | usable  |
 ///     |----------|--------|-------|---------|---------|
 ///     | claude   | 5h     | 2/3   | 40-73.3 | 40-73.3 |
-///     | go       | weekly |       | 65      |         |
+///     | codex    | weekly |       | 90      |         |
 ///
 /// - `as of`: the capture time (RFC 3339); the replay's clock is fixed there.
 /// - `alias`: a Settings identity alias (`fileKey = identity`), passed as PoolSettings.
-/// - Table: the header names the columns, in any order. `provider` (claude, codex, go),
+/// - Table: the header names the columns, in any order. `provider` (claude, codex),
 ///   `window` (5h or fiveHour, weekly, monthly) and `quota` are required; `known`
 ///   ("known/total") and `usable` are optional. Every row has a cell for every column,
 ///   and a non-empty `quota` (`-` when nil is expected). A percent is a number or a
@@ -48,12 +48,11 @@ struct T10FixtureReplayTests {
 
     @Test func syntheticCaptureMatchesExpected() async throws {
         let (model, transport) = try await Self.replayAndCompare(Self.syntheticFolder)
-        // Every endpoint was read once: credential list, routing, config, fork history, ocgo.
+        // The coordinator reads each endpoint once.
         #expect(Set(transport.paths) == Set(T10FolderTransport.files.keys))
         #expect(transport.paths.count == T10FolderTransport.files.count)
-        #expect(model.rows.map(\.provider) == [.claude, .codex, .go])
+        #expect(model.rows.map(\.provider) == [.claude, .codex])
         #expect(model.sources[.cliproxy] == .ok(at: date("2026-11-22T12:00:00Z")))
-        #expect(model.sources[.ocgo] == .ok(at: date("2026-11-22T12:00:00Z")))
         // T11d: every row has a forecast; one capture holds at most two reading times
         // per account, so there is no burn rate and no lockout forecast yet.
         #expect(model.rows.allSatisfy {
@@ -77,15 +76,15 @@ struct T10FixtureReplayTests {
         let sheet = try T10ExpectedSheet.parse(try Fixtures.data("synthetic/T10/EXPECTED.md"))
         #expect(sheet.asOf == date("2026-11-22T12:00:00Z"))
         #expect(sheet.aliases.isEmpty)
-        #expect(sheet.rows.count == 7)
+        #expect(sheet.rows.count == 4)
         let first = try #require(sheet.rows.first)
         #expect(first.provider == .claude && first.window == .fiveHour)
         #expect(first.known == T10ExpectedSheet.Known(known: 2, total: 3))
         #expect(first.quota == .value(PercentRange(lower: 40, upper: 73.3)))
         #expect(first.usable == .value(PercentRange(lower: 40, upper: 73.3)))
-        let goWeekly = try #require(sheet.rows.first { $0.provider == .go && $0.window == .weekly })
-        #expect(goWeekly.quota == .value(PercentRange(exact: 65)))
-        #expect(goWeekly.usable == .unchecked)
+        let codexWeekly = try #require(sheet.rows.first { $0.provider == .codex && $0.window == .weekly })
+        #expect(codexWeekly.quota == .value(PercentRange(exact: 90)))
+        #expect(codexWeekly.usable == .unchecked)
     }
 
     @Test func parsesAliasesNilAndColumnOrder() throws {
@@ -105,17 +104,17 @@ struct T10FixtureReplayTests {
     }
 
     @Test func rejectsMalformedSheets() {
-        let table = "| provider | window | quota |\n|---|---|---|\n| go | 5h | 55 |"
+        let table = "| provider | window | quota |\n|---|---|---|\n| claude | 5h | 55 |"
         #expect(throws: T10ExpectedSheet.ParseError.self) { try T10ExpectedSheet.parse(Data(table.utf8)) }
-        for bad in ["| provider | window | quota |\n|---|---|---|\n| gemini | 5h | 55 |",
-                    "| provider | window | quota |\n|---|---|---|\n| go | daily | 55 |",
-                    "| provider | window | quota |\n|---|---|---|\n| go | 5h | lots |",
-                    "| provider | quota |\n|---|---|\n| go | 55 |",
+        for bad in ["| provider | window | quota |\n|---|---|---|\n| deepseek | 5h | 55 |",
+                    "| provider | window | quota |\n|---|---|---|\n| claude | daily | 55 |",
+                    "| provider | window | quota |\n|---|---|---|\n| claude | 5h | lots |",
+                    "| provider | quota |\n|---|---|\n| claude | 55 |",
                     "| provider | window | quota |\n|---|---|---|",
                     // Truncated rows, and an empty quota cell, are refused.
-                    "| provider | window | quota |\n|---|---|---|\n| go | weekly |",
-                    "| provider | window | known | quota |\n|---|---|---|---|\n| go | weekly | 2/2 |",
-                    "| provider | window | quota | usable |\n|---|---|---|---|\n| go | weekly |  |  |"] {
+                    "| provider | window | quota |\n|---|---|---|\n| claude | weekly |",
+                    "| provider | window | known | quota |\n|---|---|---|---|\n| claude | weekly | 2/2 |",
+                    "| provider | window | quota | usable |\n|---|---|---|---|\n| claude | weekly |  |  |"] {
             #expect(throws: T10ExpectedSheet.ParseError.self) {
                 try T10ExpectedSheet.parse(Data("as of: 2026-11-22T12:00:00Z\n\(bad)".utf8))
             }
@@ -138,7 +137,6 @@ struct T10FixtureReplayTests {
         let transport = transport ?? T10FolderTransport(folder: folder)
         var configured: Set<SourceKind> = []
         if transport.file("/v8/management/credentials") != nil { configured.insert(.cliproxy) }
-        if transport.file("/_ocgo/status") != nil { configured.insert(.ocgo) }
         let pipeline = try T10Pipeline(transport: transport, clock: FixedNowProvider(sheet.asOf),
                                        settings: PoolSettings(identityAliases: sheet.aliases),
                                        configured: configured)

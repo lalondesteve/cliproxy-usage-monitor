@@ -12,8 +12,8 @@ import Foundation
 /// - Accounts with the same `AccountID` (after the alias list) merge: enabled if any
 ///   file is, available if any enabled file is, routing kept per credential file.
 /// - Reset proof (`resetProven`) is one of two things. The first is a reading of that
-///   window observed at or after the reset whose own reset is unset or later (the
-///   only proof for ocgo, E16). The second, for cliproxy, is the same set of credential
+///   window observed at or after the reset whose own reset is unset or later. The
+///   second is the same set of credential
 ///   files at a listing before the reset and at the latest listing, each with the same
 ///   request counter at every listing in between (E5 to E5e).
 ///
@@ -304,8 +304,8 @@ public final class Ledger: LedgerUpdating, @unchecked Sendable {
             for reason in c.unavailable {
                 let until: Date?
                 switch reason {
-                case .exhausted(let u), .coolingDown(let u): until = u
-                case .upstreamUnavailable, .outOfRotation, .notForcedAccount: until = nil
+                case .coolingDown(let u): until = u
+                case .upstreamUnavailable, .outOfRotation: until = nil
                 }
                 guard let until else { return nil }
                 end = max(end ?? until, until)
@@ -336,8 +336,6 @@ public final class Ledger: LedgerUpdating, @unchecked Sendable {
     /// than both `resetAt` and its own `observedAt`. A reading that still carries the
     /// old reset (a request that finished just after the reset) or that ends as it is
     /// observed (a Codex `Reset-After-Seconds: 0` with no `Reset-At`) proves nothing.
-    /// For ocgo this is a fresh `ok` window; the account's `polledAt` alone proves
-    /// nothing (E16).
     private func freshReadingProof(_ id: AccountID, _ w: WindowKind, resetAt: Date) -> Bool {
         guard let r = derived.latest[id]?[w], r.observedAt >= resetAt else { return false }
         return r.resetsAt.map { $0 > max(resetAt, r.observedAt) } ?? true

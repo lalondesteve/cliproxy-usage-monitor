@@ -4,8 +4,7 @@ import UsageCore
 /// The Settings form. Logic lives in `SetupModel`, `SetupForm` and `SettingsSaver`.
 struct SetupView: View {
     @Bindable var model: SetupModel
-    /// Set while the retry confirmation for this source is showing.
-    @State private var confirmingTest: SourceKind?
+    @State private var confirmingTest = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -22,7 +21,6 @@ struct SetupView: View {
                     .help("Normal shows each provider's logo and %. Compact shows one icon that expands on click. Applies at once.")
                 }
                 cliproxySection
-                ocgoSection
                 Section("Freshness") {
                     TextField("Stale after (minutes)", text: $model.form.staleMinutes)
                         .help("Readings older than this are marked stale in the dropdown.")
@@ -35,13 +33,10 @@ struct SetupView: View {
             footer.padding(12)
         }
         .frame(minWidth: 480, minHeight: 560)
-        .alert("Test the key again?", isPresented: Binding(
-            get: { confirmingTest != nil },
-            set: { if !$0 { confirmingTest = nil } }
-        ), presenting: confirmingTest) { kind in
-            Button("Test") { Task { await model.test(kind) } }
+        .alert("Test the key again?", isPresented: $confirmingTest) {
+            Button("Test") { Task { await model.test() } }
             Button("Cancel", role: .cancel) {}
-        } message: { _ in
+        } message: {
             Text(Self.retryWarning(model.cliproxyRejections))
         }
     }
@@ -52,21 +47,9 @@ struct SetupView: View {
                 .help("Base URL or /management.html URL.")
             SecureField("Management key", text: $model.form.cliproxyKey.value)
             unreadableNote(model.form.cliproxyKey.baseline)
-            testRow(.cliproxy)
+            testRow
         } header: {
             Text("cliproxy (Claude and Codex)")
-        }
-    }
-
-    private var ocgoSection: some View {
-        Section {
-            TextField("URL", text: $model.form.ocgoURL, prompt: Text(verbatim: "http://cliproxy:8320"))
-                .help("Leave blank to hide OpenCode Go.")
-            SecureField("Client token", text: $model.form.ocgoToken.value)
-            unreadableNote(model.form.ocgoToken.baseline)
-            testRow(.ocgo)
-        } header: {
-            Text("ocgo-proxy (OpenCode Go, optional)")
         }
     }
 
@@ -113,18 +96,18 @@ struct SetupView: View {
         }
     }
 
-    private func testRow(_ kind: SourceKind) -> some View {
-        let state = model.testState(kind)
+    private var testRow: some View {
+        let state = model.testState
         return HStack(alignment: .firstTextBaseline) {
             Button("Test") {
-                if model.confirmsTest(kind) {
-                    confirmingTest = kind
+                if model.confirmsTest {
+                    confirmingTest = true
                 } else {
-                    Task { await model.test(kind) }
+                    Task { await model.test() }
                 }
             }
             .disabled(state == .running)
-            .help(kind == .cliproxy ? "Sends one request. 5 wrong keys ban this Mac's IP for 30 minutes." : "Sends one request.")
+            .help("Sends one request. Five wrong keys ban this Mac's IP for 30 minutes.")
             switch state {
             case .idle:
                 EmptyView()

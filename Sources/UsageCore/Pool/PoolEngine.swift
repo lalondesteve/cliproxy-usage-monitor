@@ -7,17 +7,16 @@ import Foundation
 /// - A provider gets a row when its source has a status other than `.notConfigured`
 ///   and the ledger holds at least one account for it (enabled or not).
 /// - Disabled accounts are left out of every gauge, hover list and `total`.
-/// - Every row has a 5-hour and a weekly gauge; Go rows also have a monthly one.
-/// - Pool rule 4 (usable vs quota) applies to the 5-hour gauge only. In the weekly and
-///   monthly gauges `usable == quota` and nothing is greyed.
+/// - Every row has a 5-hour and a weekly gauge. The weekly gauge measures quota
+///   without accounting for availability.
 public enum PoolEngine {
     public static func dashboard(ledger: any LedgerView, settings: PoolSettings,
                                  sources: [SourceKind: SourceStatus], now: Date) -> DashboardModel {
+        guard let status = sources[.cliproxy], status != .notConfigured else {
+            return DashboardModel(generatedAt: now, rows: [], sources: sources)
+        }
         let all = ledger.accounts
         let rows: [ProviderRow] = Provider.allCases.compactMap { provider in
-            guard let status = sources[sourceKind(provider)], status != .notConfigured else {
-                return nil
-            }
             let accounts = all.filter { $0.id.provider == provider }
             guard !accounts.isEmpty else { return nil }
             return row(provider, accounts: accounts.filter(\.enabled), ledger: ledger,
@@ -26,17 +25,11 @@ public enum PoolEngine {
         return DashboardModel(generatedAt: now, rows: rows, sources: sources)
     }
 
-    static func sourceKind(_ provider: Provider) -> SourceKind {
-        provider == .go ? .ocgo : .cliproxy
-    }
-
     // MARK: - Row
 
     private static func row(_ provider: Provider, accounts: [MergedAccount],
                             ledger: any LedgerView, settings: PoolSettings,
                             now: Date) -> ProviderRow {
-        let windows: [WindowKind] = provider == .go ? [.fiveHour, .weekly, .monthly]
-                                                    : [.fiveHour, .weekly]
         // Monthly is read for every provider: it only blocks when a reading exists.
         let states: [[WindowKind: WindowState]] = accounts.map { account in
             Dictionary(uniqueKeysWithValues: WindowKind.allCases.map {
@@ -47,10 +40,9 @@ public enum PoolEngine {
             Entry(account: account, states: windowStates,
                   blockers: blockers(account, windowStates))
         }
-        func gauge(_ w: WindowKind) -> WindowGauge? {
-            windows.contains(w)
-                ? Self.gauge(w, entries: entries, staleAfter: settings.staleAfter, now: now)
-                : nil
+        let staleAfter = settings.staleAfter(for: provider)
+        func gauge(_ w: WindowKind) -> WindowGauge {
+            Self.gauge(w, entries: entries, staleAfter: staleAfter, now: now)
         }
         let unclassified = accounts.flatMap { account in
             ledger.unclassified(account.id).map {
@@ -60,7 +52,7 @@ public enum PoolEngine {
             }
         }
         return ProviderRow(provider: provider, fiveHour: gauge(.fiveHour), weekly: gauge(.weekly),
-                           monthly: gauge(.monthly), unclassified: unclassified, forecast: nil)
+                           monthly: nil, unclassified: unclassified, forecast: nil)
     }
 
     /// One enabled account with its windows evaluated.
@@ -92,7 +84,7 @@ public enum PoolEngine {
         let until: Date?
     }
 
-    /// Pool rule 4: unavailable, cooling down, not the forced account, or a longer window
+    /// Pool rule 4: unavailable, cooling down, or a longer window
     /// (weekly, monthly) with nothing left.
     private static func blockers(_ account: MergedAccount,
                                  _ states: [WindowKind: WindowState]) -> [Blocker] {
@@ -100,9 +92,7 @@ public enum PoolEngine {
             switch u {
             case .upstreamUnavailable: Blocker(reason: "unavailable", until: nil)
             case .outOfRotation: Blocker(reason: "out of rotation", until: nil)
-            case .exhausted(let until): Blocker(reason: "exhausted", until: until)
             case .coolingDown(let until): Blocker(reason: "cooling down", until: until)
-            case .notForcedAccount: Blocker(reason: "not the forced account", until: nil)
             }
         }
         for (w, name) in [(WindowKind.weekly, "weekly"), (.monthly, "monthly")] {

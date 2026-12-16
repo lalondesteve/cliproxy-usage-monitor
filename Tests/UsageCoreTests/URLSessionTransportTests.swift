@@ -10,15 +10,15 @@ struct URLSessionTransportTests {
             "HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
         defer { server.stop() }
 
-        var request = URLRequest(url: URL(string: "http://127.0.0.1:\(server.port)/_ocgo/status")!)
+        var request = URLRequest(url: URL(string: "http://127.0.0.1:\(server.port)/v8/management/credentials")!)
         request.setValue("Bearer secret", forHTTPHeaderField: "Authorization")
         let (_, response) = try await URLSessionTransport(timeout: 5).send(request)
 
         #expect(response.statusCode == 302)
-        #expect(response.url?.path == "/_ocgo/status")
+        #expect(response.url?.path == "/v8/management/credentials")
         // Give a follow-up request (if one were sent) time to arrive.
         try await Task.sleep(for: .milliseconds(200))
-        #expect(server.requestLines == ["GET /_ocgo/status HTTP/1.1"])
+        #expect(server.requestLines == ["GET /v8/management/credentials HTTP/1.1"])
     }
 }
 

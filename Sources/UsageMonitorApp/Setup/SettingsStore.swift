@@ -25,16 +25,3 @@ struct SettingsStore: @unchecked Sendable {
         defaults.set(try JSONEncoder().encode(settings), forKey: Self.key)
     }
 }
-
-extension AppSettings {
-    /// A source is configured when it has a URL. With no ocgo URL the integrator passes
-    /// `.notConfigured` for ocgo, so the Go row is hidden.
-    func isConfigured(_ kind: SourceKind) -> Bool {
-        switch kind {
-        case .cliproxy: cliproxyURL != nil
-        case .ocgo: ocgoURL != nil
-        }
-    }
-
-    var ocgoConfigured: Bool { isConfigured(.ocgo) }
-}

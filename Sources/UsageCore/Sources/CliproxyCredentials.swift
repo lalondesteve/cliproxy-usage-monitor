@@ -12,6 +12,8 @@ struct CliproxyCredential: Equatable, Sendable {
     let unavailableUntil: Date?
     let requestCounter: Int?
     let routing: AccountRouting
+    let authIndex: String?
+    let projectID: String?
 }
 
 struct CliproxyCredentialList: Equatable, Sendable {
@@ -22,7 +24,7 @@ struct CliproxyCredentialList: Equatable, Sendable {
 
 /// Parses `GET /v8/management/credentials` (plan.md "cliproxy", "Identity" and
 /// "Reading passive signals"). The live capture (P0.3) wraps the list in `files`;
-/// providers other than Claude and Codex (such as `antigravity`) are skipped.
+/// providers other than Claude, Codex and Antigravity are skipped.
 enum CliproxyCredentialsParser {
     static func parse(_ data: Data) -> Result<CliproxyCredentialList, SourceError> {
         let root: CliproxyJSON
@@ -55,7 +57,9 @@ enum CliproxyCredentialsParser {
                 routing: AccountRouting(
                     priority: entry["priority"]?.int ?? attributes?["priority"]?.int ?? 0,
                     weight: entry["weight"]?.int ?? attributes?["weight"]?.int ?? 1
-                )
+                ),
+                authIndex: authIndex(entry),
+                projectID: projectID(entry)
             ))
             let passive = CliproxyPassiveSignals.readings(provider: provider, fileKey: fileKey,
                                                           quota: entry["quota"])
@@ -109,9 +113,29 @@ enum CliproxyCredentialsParser {
                 ?? entry["chatgpt_account_id"]?.nonEmptyString
             if let accountID { return SeatIdentity.make(key: accountID, email: email, fileKey: fileKey) }
             return SeatIdentity.usableEmail(email) ?? fileKey
-        case .go:
-            return fileKey
+        case .gemini:
+            return SeatIdentity.usableEmail(email) ?? antigravityEmail(fileKey) ?? fileKey.lowercased()
         }
+    }
+
+    static func authIndex(_ entry: CliproxyJSON) -> String? {
+        entry["auth_index", "authIndex"]?.nonEmptyString
+            ?? entry["auth_index", "authIndex"]?.int.map(String.init)
+    }
+
+    static func projectID(_ entry: CliproxyJSON) -> String? {
+        let metadata = entry["metadata"]
+        let attributes = entry["attributes"]
+        return entry["project_id", "projectId"]?.nonEmptyString
+            ?? metadata?["project_id", "projectId"]?.nonEmptyString
+            ?? attributes?["project_id", "projectId", "gemini_virtual_project"]?.nonEmptyString
+    }
+
+    static func antigravityEmail(_ fileKey: String) -> String? {
+        let name = fileKey.lowercased()
+        guard name.hasPrefix("antigravity-"), name.hasSuffix(".json") else { return nil }
+        let email = name.dropFirst("antigravity-".count).dropLast(".json".count)
+        return email.contains("@") ? String(email) : nil
     }
 
     static func claudeHash(_ fileKey: String) -> String? {
@@ -156,7 +180,7 @@ enum CliproxyPassiveSignals {
         switch provider {
         case .claude: return (claude(headers, fileKey: fileKey, observedAt: observedAt), [])
         case .codex: return codex(headers, fileKey: fileKey, observedAt: observedAt)
-        case .go: return ([], [])
+        case .gemini: return ([], [])
         }
     }
 

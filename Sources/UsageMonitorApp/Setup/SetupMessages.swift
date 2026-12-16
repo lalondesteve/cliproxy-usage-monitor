@@ -1,18 +1,12 @@
 import Foundation
 import UsageCore
 
-/// Test results in words, one sentence per `SourceError` case. Only a 401 depends on the
-/// source: cliproxy's ban after five bad keys doesn't apply to ocgo-proxy.
+/// Messages for cliproxy connection tests.
 enum SetupMessages {
-    static func sentence(for error: SourceError, kind: SourceKind) -> String {
+    static func sentence(for error: SourceError) -> String {
         switch error {
         case .unauthorized:
-            switch kind {
-            case .cliproxy:
-                "The management request was refused: wrong management key, or a URL whose management paths are blocked. Check both before retrying: cliproxy bans this Mac's IP for 30 minutes after 5 wrong keys."
-            case .ocgo:
-                "Wrong client token. Check the token and try again."
-            }
+            "The management request was refused. Check the management key and make sure the URL allows management requests. Five wrong keys ban this Mac's IP for 30 minutes."
         case .remoteManagementDisabled:
             "Remote management is disabled on cliproxy. Set remote-management.allow-remote to true (block the management paths at the public ingress first), then try again."
         case .ipBanned:
@@ -30,10 +24,10 @@ enum SetupMessages {
         }
     }
 
-    static func result(_ result: Result<String, SourceError>, kind: SourceKind) -> String {
+    static func result(_ result: Result<String, SourceError>) -> String {
         switch result {
         case .success(let summary): "Connected: \(summary)"
-        case .failure(let error): sentence(for: error, kind: kind)
+        case .failure(let error): sentence(for: error)
         }
     }
 }

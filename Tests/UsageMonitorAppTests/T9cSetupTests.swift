@@ -4,7 +4,6 @@ import UsageCore
 @testable import UsageMonitorApp
 
 private let cliproxyURL = t9cCliproxyURL
-private let ocgoURL = t9cOcgoURL
 private let savedSettings = t9cSavedSettings
 private typealias Harness = T9cHarness
 
@@ -18,13 +17,13 @@ struct T9cMessageTests {
                                   .timeout, .unreachable, .http(503), .decoding("missing key files")]
         var sentences: Set<String> = []
         for error in all {
-            let text = SetupMessages.sentence(for: error, kind: .cliproxy)
+            let text = SetupMessages.sentence(for: error)
             sentences.insert(text)
             #expect(text.hasSuffix("."), "\(error): one sentence")
             switch error {
             case .unauthorized:
                 #expect(text.contains("management request was refused"))
-                #expect(text.contains("after 5 wrong keys"))
+                #expect(text.contains("Five wrong keys"))
             case .remoteManagementDisabled:
                 #expect(text.contains("allow-remote"))
                 #expect(text.contains("Remote management is disabled"))
@@ -47,26 +46,13 @@ struct T9cMessageTests {
             }
         }
         #expect(sentences.count == all.count)
-        #expect(SetupMessages.sentence(for: .http(404), kind: .cliproxy).contains("HTTP 404"))
-        // Only a 401 depends on the source.
-        for error in all where error != .unauthorized {
-            #expect(SetupMessages.sentence(for: error, kind: .ocgo)
-                == SetupMessages.sentence(for: error, kind: .cliproxy))
-        }
-    }
-
-    /// cliproxy's ban after 5 bad keys doesn't apply to ocgo-proxy.
-    @Test func ocgoRejectedTokenDoesNotMentionTheBan() {
-        let text = SetupMessages.sentence(for: .unauthorized, kind: .ocgo)
-        #expect(text.contains("Wrong client token"))
-        #expect(!text.contains("ban"))
-        #expect(!text.contains("failed attempts"))
+        #expect(SetupMessages.sentence(for: .http(404)).contains("HTTP 404"))
     }
 
     @Test func successNamesWhatTheSourceReturned() {
-        #expect(SetupMessages.result(.success("3 credentials"), kind: .cliproxy) == "Connected: 3 credentials")
-        #expect(SetupMessages.result(.failure(.timeout), kind: .ocgo)
-            == SetupMessages.sentence(for: .timeout, kind: .ocgo))
+        #expect(SetupMessages.result(.success("3 credentials")) == "Connected: 3 credentials")
+        #expect(SetupMessages.result(.failure(.timeout))
+            == SetupMessages.sentence(for: .timeout))
     }
 }
 
@@ -77,10 +63,10 @@ struct T9cTestButtonTests {
         let h = try await Harness().loaded()
         h.model.form.cliproxyURL = " https://cliproxy.example:8317/management.html "
         h.model.form.cliproxyKey.value = "typed-key\n"
-        await h.model.test(.cliproxy)
+        await h.model.test()
         let expected = SourceConfig(url: URL(string: "https://cliproxy.example:8317")!, secret: "typed-key")
         #expect(await h.calls == [.test(.cliproxy, expected)])
-        #expect(h.model.testState(.cliproxy) == .succeeded("Connected: 3 credentials"))
+        #expect(h.model.testState == .succeeded("Connected: 3 credentials"))
         // Testing saves nothing.
         #expect(h.store.load() == savedSettings)
         #expect(h.secrets.writes.isEmpty)
@@ -89,34 +75,27 @@ struct T9cTestButtonTests {
     @Test func failureIsShownInWordsAndNotRetried() async throws {
         let h = try await Harness().loaded()
         await h.poll.setTestResult(.failure(.ipBanned))
-        await h.model.test(.cliproxy)
+        await h.model.test()
         #expect(await h.calls == [.test(.cliproxy, SourceConfig(url: cliproxyURL, secret: "old-key"))])
-        #expect(h.model.testState(.cliproxy) == .failed(SetupMessages.sentence(for: .ipBanned, kind: .cliproxy)))
-    }
-
-    @Test func ocgoTestUsesTheOcgoFields() async throws {
-        let h = try await Harness().loaded()
-        h.model.form.ocgoToken.value = "new-token"
-        await h.model.test(.ocgo)
-        #expect(await h.calls == [.test(.ocgo, SourceConfig(url: ocgoURL, secret: "new-token"))])
+        #expect(h.model.testState == .failed(SetupMessages.sentence(for: .ipBanned)))
     }
 
     @Test func cliproxyTestWithoutKeySendsNothing() async throws {
         let h = try await Harness(secrets: [:]).loaded()
-        await h.model.test(.cliproxy)
+        await h.model.test()
         #expect(await h.calls.isEmpty)
-        #expect(h.model.testState(.cliproxy) == .failed(SetupFormError.missingKey.message))
+        #expect(h.model.testState == .failed(SetupFormError.missingKey.message))
     }
 
     @Test func invalidOrMissingURLSendsNothing() async throws {
         let h = try await Harness().loaded()
-        h.model.form.ocgoURL = ""
-        await h.model.test(.ocgo)
+        h.model.form.cliproxyURL = ""
+        await h.model.test()
+        #expect(h.model.testState == .failed(SetupFormError.missingURL.message))
         h.model.form.cliproxyURL = "ftp://cliproxy"
-        await h.model.test(.cliproxy)
+        await h.model.test()
         #expect(await h.calls.isEmpty)
-        #expect(h.model.testState(.ocgo) == .failed(SetupFormError.missingURL(.ocgo).message))
-        #expect(h.model.testState(.cliproxy) == .failed(SetupFormError.invalidURL(.cliproxy).message))
+        #expect(h.model.testState == .failed(SetupFormError.invalidURL.message))
     }
 }
 
@@ -128,7 +107,6 @@ struct T9cSaveTests {
         #expect(h.model.phase == .ready)
         #expect(h.model.form.cliproxyURL == cliproxyURL.absoluteString)
         #expect(h.model.form.cliproxyKey.value == "old-key")
-        #expect(h.model.form.ocgoToken.value == "old-token")
         #expect(h.model.form.staleMinutes == "30")
         #expect(h.model.form.aliases.map { [$0.fileKey, $0.identity] } == [["claude-x@example.com.json", "1a2b3c4d"]])
     }
@@ -216,7 +194,6 @@ struct T9cSaveTests {
         #expect(await h.calls == [.configChanged(.cliproxy)])
         #expect(h.secrets.writes == ["write cliproxy-key"])
         #expect(h.secrets.stored[.cliproxyKey] == "new-key")
-        #expect(h.secrets.stored[.ocgoToken] == "old-token")
         #expect(h.secrets.stored[.debugTestToken] == nil)
         // A second save with nothing new calls nothing: the baseline moved.
         await h.model.save()
@@ -232,36 +209,21 @@ struct T9cSaveTests {
 
     @Test func secretAndPoolChangesCallBoth() async throws {
         let h = try await Harness().loaded()
-        h.model.form.ocgoToken.value = "new-token"
+        h.model.form.cliproxyKey.value = "new-key"
         h.model.form.staleMinutes = "45"
         await h.model.save()
         var pool = savedSettings.pool
         pool.staleAfter = 2700
-        #expect(await h.calls == [.configChanged(.ocgo), .poolSettingsChanged(pool)])
-    }
-
-    @Test func emptyOcgoURLMeansOcgoNotConfigured() async throws {
-        let h = try await Harness().loaded()
-        #expect(h.model.form.ocgoConfigured)
-        h.model.form.ocgoURL = "   "
-        #expect(!h.model.form.ocgoConfigured)
-        await h.model.save()
-        let saved = try #require(h.store.load())
-        #expect(saved.ocgoURL == nil)
-        #expect(!saved.ocgoConfigured)
-        #expect(saved.isConfigured(.cliproxy))
-        #expect(await h.calls == [.configChanged(.ocgo)])
-        #expect(h.savedCallbacks.map(\.ocgoConfigured) == [false])
-        #expect(!AppSettings().ocgoConfigured)
+        #expect(await h.calls == [.configChanged(.cliproxy), .poolSettingsChanged(pool)])
     }
 
     @Test func clearingASecretDeletesIt() async throws {
         let h = try await Harness().loaded()
-        h.model.form.ocgoURL = ""
-        h.model.form.ocgoToken.value = ""
+        h.model.form.cliproxyURL = ""
+        h.model.form.cliproxyKey.value = ""
         await h.model.save()
-        #expect(h.secrets.writes == ["delete ocgo-token"])
-        #expect(await h.calls == [.configChanged(.ocgo)])
+        #expect(h.secrets.writes == ["delete cliproxy-key"])
+        #expect(await h.calls == [.configChanged(.cliproxy)])
     }
 
     @Test func unreadableSecretLeftEmptyIsKept() async throws {
@@ -283,7 +245,7 @@ struct T9cSaveTests {
 
     @Test func keychainFailureSavesNothingAndCallsNothing() async throws {
         let h = try await Harness().loaded()
-        h.secrets.failAllWrites()
+        h.secrets.failWrites([.cliproxyKey])
         h.model.form.cliproxyKey.value = "new-key"
         h.model.form.staleMinutes = "10"
         await h.model.save()
@@ -303,7 +265,7 @@ struct T9cSaveTests {
             ("half alias", { $0.aliases.append(AliasRow(fileKey: "claude-z.json")) }, .incompleteAlias(row: 2)),
             ("dup alias", { $0.aliases.append(AliasRow(fileKey: "claude-x@example.com.json", identity: "x")) },
              .duplicateAlias("claude-x@example.com.json")),
-            ("bad url", { $0.ocgoURL = "not a url" }, .invalidURL(.ocgo)),
+            ("bad url", { $0.cliproxyURL = "not a url" }, .invalidURL),
             ("no key", { $0.cliproxyKey.value = "" }, .missingKey),
         ]
         for (name, edit, error) in cases {
@@ -337,37 +299,53 @@ struct T9cStorageTests {
         #expect(SettingsStore(defaults: suite.defaults).load() == settings)
     }
 
+    @Test func legacyGoURLDoesNotPreventLoadingCliproxySettings() throws {
+        let suite = T9cDefaults()
+        let store = SettingsStore(defaults: suite.defaults)
+        let data = Data("""
+            {
+              "cliproxyURL": "http://100.64.0.1:8317",
+              "ocgoURL": "http://100.64.0.1:8320",
+              "menubarStyle": "compact",
+              "pool": {"staleAfter": 900},
+              "activeCallsEnabled": true
+            }
+            """.utf8)
+        suite.defaults.set(data, forKey: SettingsStore.key)
+        let settings = try #require(store.load())
+        #expect(settings == AppSettings(cliproxyURL: cliproxyURL, menubarStyle: .compact,
+                                       pool: PoolSettings(staleAfter: 900), activeCallsEnabled: true))
+        try store.save(settings)
+        let updated = try #require(suite.defaults.data(forKey: SettingsStore.key))
+        #expect(!String(decoding: updated, as: UTF8.self).contains("ocgoURL"))
+    }
+
     @Test func formKeepsFieldsItDoesNotShow() throws {
         var base = savedSettings
         base.activeCallsEnabled = true
-        let form = SetupForm(settings: base, cliproxyKey: .loaded("k"), ocgoToken: .loaded(nil))
+        let form = SetupForm(settings: base, cliproxyKey: .loaded("k"))
         let request = try form.saveRequest(base: base).get()
         #expect(request.settings == base)
         #expect(request.cliproxyKey == .unchanged)
-        #expect(request.ocgoToken == .unchanged)
     }
 
-    @Test func needsSetupUntilASourceHasAURL() {
+    @Test func needsSetupUntilCliproxyHasAURL() {
         #expect(SetupWindowController.needsSetup(settings: AppSettings()))
         #expect(!SetupWindowController.needsSetup(settings: AppSettings(cliproxyURL: cliproxyURL)))
-        #expect(!SetupWindowController.needsSetup(settings: AppSettings(ocgoURL: ocgoURL)))
     }
 
     @Test func secretsUseTheirOwnAccounts() {
-        #expect(Keychain.Account.secret(for: .cliproxy) == .cliproxyKey)
-        #expect(Keychain.Account.secret(for: .ocgo) == .ocgoToken)
+        #expect(Keychain.Account.cliproxyKey.rawValue == "cliproxy-key")
         #expect(Keychain.Account.cliproxyKey.rawValue != Keychain.Account.debugTestToken.rawValue)
-        #expect(Keychain.Account.cliproxyKey.rawValue != Keychain.Account.ocgoToken.rawValue)
         #expect(Keychain.defaultService == "ca.lals.usage-monitor")
     }
 
     @Test func diffIsPure() {
         var new = savedSettings
         new.menubarStyle = .compact
-        new.ocgoURL = nil
-        let request = SaveRequest(settings: new, cliproxyKey: .set("k"), ocgoToken: .unchanged)
+        let request = SaveRequest(settings: new, cliproxyKey: .set("k"))
         let changes = SettingsDiff.changes(from: savedSettings, to: request)
-        #expect(changes == SettingsChanges(configChanged: [.cliproxy, .ocgo], poolSettings: nil))
+        #expect(changes == SettingsChanges(configChanged: true, poolSettings: nil))
     }
 }
 
@@ -378,35 +356,26 @@ struct TestRetryConfirmationTests {
     /// The count survives an edited key and a reopened window; a success clears it.
     @Test func aRejectedKeyMakesTheNextTestAsk() async throws {
         let h = try await T9cHarness().loaded()
-        #expect(!h.model.confirmsTest(.cliproxy))
+        #expect(!h.model.confirmsTest)
 
         await h.poll.setTestResult(.failure(.unauthorized))
-        await h.model.test(.cliproxy)
-        #expect(h.model.confirmsTest(.cliproxy))
-        #expect(!h.model.confirmsTest(.ocgo))
+        await h.model.test()
+        #expect(h.model.confirmsTest)
 
         h.model.form.cliproxyKey.value = "another-key"
         await h.model.load()
-        await h.model.test(.cliproxy)
+        await h.model.test()
         #expect(h.model.cliproxyRejections == 2)
         #expect(SetupView.retryWarning(2).contains("2 times"))
         #expect(SetupView.retryWarning(1).contains("once"))
 
         await h.poll.setTestResult(.failure(.timeout))
-        await h.model.test(.cliproxy)
+        await h.model.test()
         #expect(h.model.cliproxyRejections == 2)
 
         await h.poll.setTestResult(.success("3 credentials"))
-        await h.model.test(.cliproxy)
-        #expect(!h.model.confirmsTest(.cliproxy))
+        await h.model.test()
+        #expect(!h.model.confirmsTest)
     }
 
-    /// ocgo-proxy has no ban, so its 401 never asks.
-    @Test func ocgoRejectionsDoNotAsk() async throws {
-        let h = try await T9cHarness().loaded()
-        await h.poll.setTestResult(.failure(.unauthorized))
-        await h.model.test(.ocgo)
-        #expect(!h.model.confirmsTest(.ocgo))
-        #expect(!h.model.confirmsTest(.cliproxy))
-    }
 }

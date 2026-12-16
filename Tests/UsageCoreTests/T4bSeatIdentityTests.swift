@@ -26,8 +26,7 @@ struct T4bSeatIdentityTests {
 
     static func account(_ id: AccountID, _ file: String, _ email: String?) -> AccountSnapshot {
         AccountSnapshot(id: id, fileKey: file, email: email, enabled: true, unavailable: [],
-                        requestCounter: 10, routing: AccountRouting(priority: 0, weight: 1),
-                        polledAt: nil, pollError: nil)
+                        requestCounter: 10, routing: AccountRouting(priority: 0, weight: 1))
     }
 
     static func weekly(_ provider: Provider, _ file: String, used: Double, at: Date) -> SourceReading {
@@ -119,7 +118,7 @@ struct T4bSeatIdentityTests {
         #expect(upgraded(Self.codex(Self.workspace), Self.codex2, "user-2@example.com")
                 == "\(Self.workspace):user-2@example.com")
         // Already a seat, a legacy email, a Codex email (as older builds wrote it, even
-        // untrimmed) or file-name fallback, and Go stay as they are.
+        // untrimmed), or a file-name fallback. These all keep their identities.
         #expect(upgraded(Self.claude("f5ae9dff:user-1@example.com"), Self.user1, "user-1@example.com")
                 == "f5ae9dff:user-1@example.com")
         #expect(upgraded(Self.claude("x@example.com"), "claude-x@example.com.json", "x@example.com")
@@ -129,7 +128,6 @@ struct T4bSeatIdentityTests {
         #expect(upgraded(Self.codex("codex-x.json"), "codex-x.json", nil) == "codex-x.json")
         #expect(upgraded(Self.codex(" user-8@example.com "), "codex-y.json", " User-8@example.com ")
                 == " user-8@example.com ")
-        #expect(upgraded(AccountID(provider: .go, identity: "team-a"), "team-a", nil) == "team-a")
     }
 
     // MARK: No bare keys (review round 1)

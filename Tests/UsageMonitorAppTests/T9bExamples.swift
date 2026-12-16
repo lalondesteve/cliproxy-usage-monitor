@@ -1,5 +1,6 @@
 import Foundation
-import UsageCore
+// `AntigravityUsage` has no public initializer; the source builds it.
+@testable import UsageCore
 @testable import UsageMonitorApp
 
 /// `DashboardModel`s built by hand from the worked examples in
@@ -48,7 +49,7 @@ enum T9bExamples {
             generatedAt: now,
             rows: [ProviderRow(provider: .claude, fiveHour: five, weekly: weekly, monthly: nil,
                                unclassified: [], forecast: nil)],
-            sources: [.cliproxy: .ok(at: at("13:19")), .ocgo: .notConfigured])
+            sources: [.cliproxy: .ok(at: at("13:19"))])
     }
 
     /// E1: remaining 70 and 53, third unknown: quota 41-74% (123/3, 223/3), "2 of 3
@@ -125,8 +126,8 @@ enum T9bExamples {
                                           resetsAt: nil, observedAt: at("13:17"))],
         forecast: nil)
 
-    /// Review round 1: the longest aux line ("2 of 3 known · stale, read 2h 05m ago"
-    /// beside "reset in 1h 35m") must wrap on the left, not truncate the countdown.
+    /// Review round 1: the longest subtitle ("Stale 2h 05m ago · 2 of 3 seats known"
+    /// beside the refill) must wrap on the left, not truncate the right side.
     /// Color indexes 0, 6 and 7 (account turnover) must give three distinct colors;
     /// weekly gets the oldest-reading age too.
     static let longAux: DashboardModel = {
@@ -154,11 +155,10 @@ enum T9bExamples {
             generatedAt: now,
             rows: [ProviderRow(provider: .claude, fiveHour: five, weekly: weekly, monthly: nil,
                                unclassified: [], forecast: nil)],
-            sources: [.cliproxy: .ok(at: at("13:19")), .ocgo: .notConfigured])
+            sources: [.cliproxy: .ok(at: at("13:19"))])
     }()
 
-    /// Everything at once for review: E2's Claude row, E8's Codex row with cliproxy
-    /// failing, and a Go row with a monthly line, a stale account and a forecast.
+    /// Claude and Codex rows with a cliproxy failure in the footer.
     static let all = DashboardModel(
         generatedAt: now,
         rows: [
@@ -167,30 +167,69 @@ enum T9bExamples {
                         forecast: ForecastSummary(poolBurnPerHour: 18, lockout: .lockout(from: at("17:09"), to: at("17:20")),
                                                   weekly: [])),
             e8Codex,
-            ProviderRow(
-                provider: .go,
-                fiveHour: WindowGauge(
-                    window: .fiveHour, known: 2, total: 2,
-                    quota: PercentRange(exact: 89), usable: PercentRange(exact: 89),
-                    bars: [bar("go-1", 0, 90), bar("go-2", 1, 88)],
-                    nextRefill: .init(at: at("14:00"), poolGain: 5), allFull: false, pace: nil,
-                    accounts: [detail("go-1", 90, resets: "14:00", read: "12:40", stale: true),
-                               detail("go-2", 88, resets: "16:10")]),
-                weekly: WindowGauge(
-                    window: .weekly, known: 2, total: 2,
-                    quota: PercentRange(exact: 64), usable: PercentRange(exact: 64),
-                    bars: [bar("go-1", 0, 70), bar("go-2", 1, 58)], nextRefill: nil, allFull: false,
-                    pace: 0.55,
-                    accounts: [detail("go-1", 70, resets: "09:00", read: "12:40", stale: true, resetsDay: 25),
-                               detail("go-2", 58, resets: "09:00", resetsDay: 26)]),
-                monthly: WindowGauge(
-                    window: .monthly, known: 2, total: 2,
-                    quota: PercentRange(exact: 81), usable: PercentRange(exact: 81),
-                    bars: [bar("go-1", 0, 84), bar("go-2", 1, 78)], nextRefill: nil, allFull: false,
-                    pace: nil,
-                    accounts: [detail("go-1", 84, read: "12:40", stale: true), detail("go-2", 78)]),
-                unclassified: [],
-                forecast: ForecastSummary(poolBurnPerHour: 4, lockout: .safe, weekly: [])),
         ],
-        sources: [.cliproxy: .failing(.unreachable, since: at("13:02")), .ocgo: .ok(at: at("13:19"))])
+        sources: [.cliproxy: .failing(.unreachable, since: at("13:02"))])
+
+    // MARK: Pool bar scenarios (the approved proposal, 2026-12-16)
+
+    /// Every seat full: three ticks at 100 spread side by side; the weekly has a tie.
+    static let tied = DashboardModel(
+        generatedAt: now,
+        rows: [ProviderRow(provider: .claude, fiveHour: e4Five, weekly: weekly([62, 62, 61], pace: 0.4),
+                           monthly: nil, unclassified: [], forecast: nil)],
+        sources: [.cliproxy: .ok(at: at("13:19"))])
+
+    /// One seat cooling down: a hollow tick at 0, "1 cooling down".
+    static let cooling = DashboardModel(
+        generatedAt: now,
+        rows: [ProviderRow(provider: .codex, fiveHour: e4bFive, weekly: weekly([80, 68, 74], pace: 0.55),
+                           monthly: nil, unclassified: [], forecast: nil)],
+        sources: [.cliproxy: .ok(at: at("13:19"))])
+
+    /// Lockout risk: A empty, B blocked by its weekly, C 36: usable 12% of a 27% quota,
+    /// a lockout 49 minutes out, and claude-3 running out of its week.
+    static let criticalFive = WindowGauge(
+        window: .fiveHour, known: 3, total: 3,
+        quota: PercentRange(exact: 27), usable: PercentRange(exact: 12),
+        bars: [bar("claude-2", 1, 45, greyed: true), bar("claude-3", 2, 36), bar("claude-1", 0, 0)],
+        nextRefill: .init(at: at("13:55"), poolGain: 100.0 / 3), allFull: false, pace: nil,
+        accounts: [detail("claude-1", 0, resets: "13:55"),
+                   detail("claude-2", 45, resets: "15:00", usable: false, blocked: "weekly limit until Thu 09:00"),
+                   detail("claude-3", 36, resets: "15:10")])
+    static let critical = DashboardModel(
+        generatedAt: now,
+        rows: [ProviderRow(
+            provider: .claude, fiveHour: criticalFive, weekly: weekly([22, 0, 20], pace: 0.45),
+            monthly: nil, unclassified: [],
+            forecast: ForecastSummary(
+                poolBurnPerHour: 24, lockout: .lockout(from: at("14:09"), to: at("14:20")),
+                weekly: [WeeklyRunOut(account: AccountID(provider: .claude, identity: "c"), alias: "claude-3",
+                                      runOut: at("18:00", day: 25), resets: at("09:00", day: 26))]))],
+        sources: [.cliproxy: .ok(at: at("13:19"))])
+
+    static func quota(_ remaining: Double, resets: Date?, read: String = "13:19") -> AntigravityUsage.Quota {
+        AntigravityUsage.Quota(remaining: remaining, resetsAt: resets, observedAt: at(read))
+    }
+
+    /// The local Antigravity account, read a minute ago.
+    static let antigravityUsage = AntigravityUsage(
+        gemini: quota(82, resets: at("15:30")), fiveHour: quota(64, resets: at("14:40")),
+        weekly: quota(51, resets: at("16:20", day: 26)), checkedAt: at("13:19"), waitingForLogin: false)
+
+    /// Waiting for Antigravity to renew its login: the old values, stale.
+    static let antigravityLogin = AntigravityUsage(
+        gemini: quota(40, resets: at("15:30"), read: "13:02"), fiveHour: quota(15, resets: at("14:05"), read: "13:02"),
+        weekly: quota(28, resets: at("19:20", day: 24), read: "13:02"), checkedAt: at("13:19"),
+        waitingForLogin: true)
+
+    /// Claude (E2), Codex (E8) and Antigravity, every source fine.
+    static let withAntigravity = DashboardModel(
+        generatedAt: now,
+        rows: [e2.rows[0], e8Codex],
+        sources: [.cliproxy: .ok(at: at("13:19"))],
+        antigravity: antigravityUsage)
+
+    /// Antigravity alone, waiting for its login.
+    static let antigravityOnly = DashboardModel(
+        generatedAt: now, rows: [], sources: [.cliproxy: .notConfigured], antigravity: antigravityLogin)
 }

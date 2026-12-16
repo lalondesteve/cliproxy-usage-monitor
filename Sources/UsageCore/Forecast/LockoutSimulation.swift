@@ -7,21 +7,19 @@ import Foundation
 /// - Start: each enabled account's 5-hour remaining after Pool rule 3, with its reset.
 ///   An account at 100% with an unset reset (or counted as reset) is idle: its next
 ///   window starts on first use and resets 5 hours later. Weekly and monthly readings
-///   aren't drained; one with nothing left blocks the account until its reset, and
-///   their remaining caps the headroom under most-headroom routing.
+///   aren't drained. One with nothing left blocks the account until its reset.
 /// - Each minute, resets due by the minute's start apply first. Demand
 ///   (account-% per hour, the undivided sum of the account rates) then goes to the
 ///   enabled credential routes that are usable at that time: per-credential
-///   `unavailable` reasons with an end date (`exhausted`, `coolingDown`) lift at that
-///   date, the others last the whole run; an account blocked by a longer window or at
-///   0% left takes nothing; with `forcedAccount` set only that account takes traffic.
+///   `coolingDown` reasons with an end date lift at that date. The other reasons
+///   last the whole run. An account blocked by a longer window or at 0% left takes
+///   nothing. When routing specifies a forced account, only that account takes traffic.
 /// - Routing: the highest priority tier with a usable credential first, then by
 ///   strategy. Round-robin splits per credential (an account with two usable
 ///   credentials gets two shares), weighted round-robin per credential weight,
-///   fill-first sends everything to the first usable credential by `fileKey`, and
-///   most-headroom levels the accounts with the most headroom (5-hour remaining capped
-///   by the weekly and monthly remaining) down together. Demand an account can't take
-///   because it ran out within the minute moves to the others, then to the next tier.
+///   and fill-first sends everything to the first usable credential by `fileKey`.
+///   Demand an account can't take within the minute moves to the others, then to the
+///   next tier.
 /// - A minute that starts with no usable account is a lockout minute. A lockout still
 ///   running at the end of the 5 hours ends at the earliest known recovery date of any
 ///   account; with none, the forecast is `.insufficientData` rather than a made-up end.
@@ -107,7 +105,7 @@ public enum LockoutSimulation {
     }
 
     static func prepare(_ provider: Provider, ledger: any LedgerView, now: Date) -> Prepared {
-        guard let routing = ledger.routing[provider == .go ? .ocgo : .cliproxy] else {
+        guard let routing = ledger.routing[.cliproxy] else {
             return .withheld("routing unknown")
         }
         if routing.sessionAffinity { return .withheld("session affinity is on") }
@@ -172,9 +170,9 @@ public enum LockoutSimulation {
         var from = Date.distantPast
         for reason in c.unavailable {
             switch reason {
-            case .upstreamUnavailable, .outOfRotation, .notForcedAccount:
+            case .upstreamUnavailable, .outOfRotation:
                 return nil
-            case .exhausted(let until), .coolingDown(let until):
+            case .coolingDown(let until):
                 guard let until else { return nil }
                 from = max(from, until)
             }
@@ -205,9 +203,6 @@ public enum LockoutSimulation {
         var fresh: Bool
         var longer: [Longer]
         let credentials: [SimCredential]
-
-        var cap: Double { longer.map(\.remaining).min() ?? .infinity }
-        var headroom: Double { min(level, cap) }
     }
 
     struct State {
@@ -266,7 +261,7 @@ public enum LockoutSimulation {
 
         /// While locked out: the earliest time an account can take traffic again, from
         /// known dates only (its 5-hour reset when empty, the reset of a longer window
-        /// at 0, the end of a credential's cooldown or exhaustion). An account missing
+        /// at 0, the end of a credential's cooldown). An account missing
         /// any of the dates it needs gives nothing; nil when no account gives a date.
         func recovery(notBefore t: Date) -> Date? {
             accounts.compactMap { a -> Date? in
@@ -335,9 +330,7 @@ public enum LockoutSimulation {
                     for r in routes where r.credential.priority == tier && r.credential.weight > 0 {
                         weights[r.account, default: 0] += r.credential.weight
                     }
-                    left = strategy == .mostHeadroom
-                        ? levelDown(left, among: Array(weights.keys))
-                        : proportional(left, weights: weights)
+                    left = proportional(left, weights: weights)
                 }
             }
             for i in accounts.indices where accounts[i].level < before[i] {
@@ -367,36 +360,6 @@ public enum LockoutSimulation {
                     accounts[i].level = 0
                     active[i] = nil
                 }
-            }
-            return max(left, 0)
-        }
-
-        /// Most-headroom: lower the accounts with the most headroom together. An
-        /// account whose 5-hour remaining is above its cap keeps its headroom while
-        /// that surplus drains, so it takes demand first among its peers.
-        private mutating func levelDown(_ amount: Double, among indices: [Int]) -> Double {
-            var left = amount
-            while left > epsilon {
-                let candidates = indices.filter { accounts[$0].level > epsilon }
-                guard let top = candidates.map({ accounts[$0].headroom }).max() else { break }
-                let group = candidates.filter { accounts[$0].headroom >= top - epsilon }
-                let surplus = group.filter { accounts[$0].level - accounts[$0].cap > epsilon }
-                if !surplus.isEmpty {
-                    let room = surplus.map { accounts[$0].level - accounts[$0].cap }.min()!
-                    let each = min(left / Double(surplus.count), room)
-                    for i in surplus { accounts[i].level -= each }
-                    left -= each * Double(surplus.count)
-                    continue
-                }
-                let next = candidates.filter { !group.contains($0) }
-                    .map { accounts[$0].headroom }.max() ?? 0
-                let cost = Double(group.count) * (top - next)
-                if left <= cost {
-                    for i in group { accounts[i].level -= left / Double(group.count) }
-                    return 0
-                }
-                for i in group { accounts[i].level = next }
-                left -= cost
             }
             return max(left, 0)
         }

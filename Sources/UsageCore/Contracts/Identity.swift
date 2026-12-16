@@ -4,7 +4,7 @@ import Foundation
 // the integrator (docs/implementation-plan.md "Contracts").
 
 public enum Provider: String, Codable, CaseIterable, CodingKeyRepresentable, Sendable {
-    case claude, codex, go
+    case claude, codex, gemini
 }
 
 public enum WindowKind: String, Codable, CaseIterable, Sendable {
@@ -24,9 +24,9 @@ public struct AccountID: Hashable, Codable, Sendable {
 }
 
 public enum SourceKind: String, Codable, CaseIterable, CodingKeyRepresentable, Sendable {
-    case cliproxy, ocgo
+    case cliproxy
 }
 
 public enum ReadingSource: String, Codable, CaseIterable, Sendable {
-    case passive, forkPoller, ocgo, active
+    case passive, forkPoller, active
 }

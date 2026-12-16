@@ -7,6 +7,10 @@ public enum MenubarStyle: String, Codable, CaseIterable, Sendable {
 }
 
 public struct PoolSettings: Codable, Equatable, Sendable {
+    /// Gemini is polled hourly through cliproxy `api-call`, so its readings stay fresh
+    /// across the 60-minute interval and go stale if a poll is missed.
+    public static let geminiMinimumStaleAfter: TimeInterval = 5400
+
     public var staleAfter: TimeInterval = 1800
     /// fileKey -> canonical identity
     public var identityAliases: [String: String] = [:]
@@ -14,6 +18,10 @@ public struct PoolSettings: Codable, Equatable, Sendable {
     public init(staleAfter: TimeInterval = 1800, identityAliases: [String: String] = [:]) {
         self.staleAfter = staleAfter
         self.identityAliases = identityAliases
+    }
+
+    public func staleAfter(for provider: Provider) -> TimeInterval {
+        provider == .gemini ? max(staleAfter, Self.geminiMinimumStaleAfter) : staleAfter
     }
 
     // Missing keys take the defaults, so settings saved by an older build still load.
@@ -28,15 +36,13 @@ public struct PoolSettings: Codable, Equatable, Sendable {
 
 public struct AppSettings: Codable, Equatable, Sendable {
     public var cliproxyURL: URL?
-    public var ocgoURL: URL?
     public var menubarStyle: MenubarStyle = .normal
     public var pool = PoolSettings()
     public var activeCallsEnabled = false
 
-    public init(cliproxyURL: URL? = nil, ocgoURL: URL? = nil, menubarStyle: MenubarStyle = .normal,
+    public init(cliproxyURL: URL? = nil, menubarStyle: MenubarStyle = .normal,
                 pool: PoolSettings = PoolSettings(), activeCallsEnabled: Bool = false) {
         self.cliproxyURL = cliproxyURL
-        self.ocgoURL = ocgoURL
         self.menubarStyle = menubarStyle
         self.pool = pool
         self.activeCallsEnabled = activeCallsEnabled
@@ -47,7 +53,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = AppSettings()
         cliproxyURL = try c.decodeIfPresent(URL.self, forKey: .cliproxyURL)
-        ocgoURL = try c.decodeIfPresent(URL.self, forKey: .ocgoURL)
         menubarStyle = try c.decodeIfPresent(MenubarStyle.self, forKey: .menubarStyle) ?? d.menubarStyle
         pool = try c.decodeIfPresent(PoolSettings.self, forKey: .pool) ?? d.pool
         activeCallsEnabled = try c.decodeIfPresent(Bool.self, forKey: .activeCallsEnabled)

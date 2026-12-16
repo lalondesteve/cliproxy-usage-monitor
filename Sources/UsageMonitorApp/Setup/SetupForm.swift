@@ -54,9 +54,9 @@ struct AliasRow: Identifiable, Equatable, Sendable {
 }
 
 enum SetupFormError: Error, Equatable, Sendable {
-    case invalidURL(SourceKind)
-    case credentialsInURL(SourceKind)
-    case missingURL(SourceKind)
+    case invalidURL
+    case credentialsInURL
+    case missingURL
     case missingKey
     case invalidStaleMinutes
     case incompleteAlias(row: Int)
@@ -64,12 +64,12 @@ enum SetupFormError: Error, Equatable, Sendable {
 
     var message: String {
         switch self {
-        case .invalidURL(let kind):
-            "The \(SetupForm.name(kind)) URL isn't valid: use http:// or https:// with a host."
-        case .credentialsInURL(let kind):
-            "Don't include credentials in the \(SetupForm.name(kind)) URL (URLs are saved in plain text). Use the \(kind == .cliproxy ? "Management key" : "Client token") field instead."
-        case .missingURL(let kind):
-            "Enter the \(SetupForm.name(kind)) URL first."
+        case .invalidURL:
+            "Use an http:// or https:// URL with a host for cliproxy."
+        case .credentialsInURL:
+            "Use the Management key field for credentials. URLs are saved in plain text."
+        case .missingURL:
+            "Enter the cliproxy URL first."
         case .missingKey:
             "Enter the cliproxy management key first."
         case .invalidStaleMinutes:
@@ -86,7 +86,6 @@ enum SetupFormError: Error, Equatable, Sendable {
 struct SaveRequest: Equatable, Sendable {
     var settings: AppSettings
     var cliproxyKey: SecretEdit
-    var ocgoToken: SecretEdit
 }
 
 /// The Settings form's values, as typed. Pure: no I/O. `SetupModel` owns one and the
@@ -96,30 +95,17 @@ struct SetupForm: Equatable, Sendable {
 
     var cliproxyURL: String
     var cliproxyKey: SecretField
-    var ocgoURL: String
-    var ocgoToken: SecretField
     var menubarStyle: MenubarStyle
     var staleMinutes: String
     var aliases: [AliasRow]
-    /// The URLs the form opened with. A field that normalizes to the same URL keeps the
-    /// saved one exactly, so Test matches the saved config (the coordinator's auth latch
-    /// compares them) and an unrelated Save doesn't rewrite it.
-    private var savedURLs: [SourceKind: URL]
+    /// Keep the original URL when the field normalizes to the same value, so Test
+    /// matches the saved config and an unrelated Save doesn't rewrite it.
+    private let savedURL: URL?
 
-    /// After a partial save stored a source's URL; the field keeps what the user typed.
-    mutating func setSavedURL(_ url: URL?, for kind: SourceKind) {
-        savedURLs[kind] = url
-    }
-
-    init(settings: AppSettings, cliproxyKey: SecretBaseline, ocgoToken: SecretBaseline) {
-        var saved: [SourceKind: URL] = [:]
-        saved[.cliproxy] = settings.cliproxyURL
-        saved[.ocgo] = settings.ocgoURL
-        savedURLs = saved
+    init(settings: AppSettings, cliproxyKey: SecretBaseline) {
+        savedURL = settings.cliproxyURL
         cliproxyURL = settings.cliproxyURL?.absoluteString ?? ""
         self.cliproxyKey = SecretField(baseline: cliproxyKey)
-        ocgoURL = settings.ocgoURL?.absoluteString ?? ""
-        self.ocgoToken = SecretField(baseline: ocgoToken)
         menubarStyle = settings.menubarStyle
         let minutes = settings.pool.staleAfter / 60
         staleMinutes = minutes == minutes.rounded() ? String(Int(minutes)) : String(minutes)
@@ -128,18 +114,13 @@ struct SetupForm: Equatable, Sendable {
             .map { AliasRow(fileKey: $0.key, identity: $0.value) }
     }
 
-    /// ocgo is optional: an empty URL means it isn't configured and the Go row is hidden.
-    var ocgoConfigured: Bool { Self.trimmedOrNil(ocgoURL) != nil }
-
-    /// The values the Test button sends. A Test needs a URL, and for cliproxy a key: a
-    /// request without one would only count as a failed attempt toward the IP ban.
-    func sourceConfig(_ kind: SourceKind) -> Result<SourceConfig, SetupFormError> {
-        let secret = kind == .cliproxy ? cliproxyKey.entered : ocgoToken.entered
-        switch resolvedURL(kind) {
+    /// Test requires a URL and key. Sending a request without a key counts toward the IP ban.
+    func sourceConfig() -> Result<SourceConfig, SetupFormError> {
+        switch resolvedURL() {
         case .failure(let e): return .failure(e)
-        case .success(nil): return .failure(.missingURL(kind))
+        case .success(nil): return .failure(.missingURL)
         case .success(let url?):
-            if kind == .cliproxy, secret == nil { return .failure(.missingKey) }
+            guard let secret = cliproxyKey.entered else { return .failure(.missingKey) }
             return .success(SourceConfig(url: url, secret: secret))
         }
     }
@@ -149,8 +130,7 @@ struct SetupForm: Equatable, Sendable {
     func saveRequest(base: AppSettings) -> Result<SaveRequest, SetupFormError> {
         do throws(SetupFormError) {
             var settings = base
-            settings.cliproxyURL = try resolvedURL(.cliproxy).get()
-            settings.ocgoURL = try resolvedURL(.ocgo).get()
+            settings.cliproxyURL = try resolvedURL().get()
             settings.menubarStyle = menubarStyle
             settings.pool.staleAfter = try staleAfter().get()
             settings.pool.identityAliases = try identityAliases().get()
@@ -160,8 +140,7 @@ struct SetupForm: Equatable, Sendable {
                case .loaded = cliproxyKey.baseline {
                 throw SetupFormError.missingKey
             }
-            return .success(SaveRequest(settings: settings, cliproxyKey: cliproxyKey.edit,
-                                        ocgoToken: ocgoToken.edit))
+            return .success(SaveRequest(settings: settings, cliproxyKey: cliproxyKey.edit))
         } catch {
             return .failure(error)
         }
@@ -194,10 +173,10 @@ struct SetupForm: Equatable, Sendable {
     }
 
     /// The field's URL, or the saved URL unchanged when the field normalizes to it.
-    func resolvedURL(_ kind: SourceKind) -> Result<URL?, SetupFormError> {
-        let parsed = Self.parseURL(kind == .cliproxy ? cliproxyURL : ocgoURL, kind: kind)
-        if case .success(let url?) = parsed, let saved = savedURLs[kind],
-           case .success(url?) = Self.parseURL(saved.absoluteString, kind: kind) {
+    func resolvedURL() -> Result<URL?, SetupFormError> {
+        let parsed = Self.parseURL(cliproxyURL)
+        if case .success(let url?) = parsed, let saved = savedURL,
+           case .success(url?) = Self.parseURL(saved.absoluteString) {
             return .success(saved)
         }
         return parsed
@@ -207,15 +186,15 @@ struct SetupForm: Equatable, Sendable {
     /// browser, as T3 does: drops the query and fragment, trailing slashes and a
     /// `/management.html` path suffix (any case). Refuses a user name or password, which
     /// would otherwise be saved in plain text.
-    static func parseURL(_ text: String, kind: SourceKind) -> Result<URL?, SetupFormError> {
+    static func parseURL(_ text: String) -> Result<URL?, SetupFormError> {
         guard let trimmed = trimmedOrNil(text) else { return .success(nil) }
         guard var components = URLComponents(string: trimmed),
               let scheme = components.scheme?.lowercased(), ["http", "https"].contains(scheme),
               let host = components.host, !host.isEmpty else {
-            return .failure(.invalidURL(kind))
+            return .failure(.invalidURL)
         }
         if components.user != nil || components.password != nil {
-            return .failure(.credentialsInURL(kind))
+            return .failure(.credentialsInURL)
         }
         components.scheme = scheme
         components.query = nil
@@ -226,19 +205,12 @@ struct SetupForm: Equatable, Sendable {
         if path.lowercased().hasSuffix(page) { path.removeLast(page.count) }
         while path.hasSuffix("/") { path.removeLast() }
         components.path = path
-        guard let url = components.url else { return .failure(.invalidURL(kind)) }
+        guard let url = components.url else { return .failure(.invalidURL) }
         return .success(url)
     }
 
     static func trimmedOrNil(_ text: String) -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
-    }
-
-    static func name(_ kind: SourceKind) -> String {
-        switch kind {
-        case .cliproxy: "cliproxy"
-        case .ocgo: "ocgo-proxy"
-        }
     }
 }

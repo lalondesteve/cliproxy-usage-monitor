@@ -13,9 +13,8 @@ import SQLite3
 ///   source produced, sub-second digits included.
 /// - Enums are stored by raw value. Snapshots and fork provider states are JSON from
 ///   the contract types' `Codable`.
-/// - Aliases are assigned per provider in first-sight order, and never pruned:
-///   Claude and Codex get `claude-1`, `claude-2`, ... (plan.md "Alias and color"),
-///   OpenCode Go keeps its account name (`team-a`, plan.md "Accounts by alias").
+/// - Aliases are assigned per provider in first-sight order and never pruned. For
+///   example, Claude accounts get `claude-1`, `claude-2`, and so on.
 ///   `colorIndex` counts from 0 per provider, because colors only need to differ
 ///   within one provider row. An alias row keyed by a Claude or Codex key alone
 ///   (before T4b, plan.md "Identity") moves to the first seat with that key.
@@ -87,6 +86,7 @@ public final class SQLiteHistoryStore: HistoryStore, @unchecked Sendable {
             SELECT \(Self.readingColumns) FROM readings
             WHERE file_key IN (\(Array(repeating: "?", count: keys.count).joined(separator: ", ")))
               AND observed_at >= ? AND observed_at <= ?
+              AND \(Self.supportedReading)
             """
         var values: [SQLiteStatement.Value] = keys.map { .text($0) }
         values += [Self.date(from), Self.date(to)]
@@ -106,6 +106,7 @@ public final class SQLiteHistoryStore: HistoryStore, @unchecked Sendable {
             try connection.prepare("""
                 SELECT provider, file_key, window, source, MAX(observed_at), used_percent, resets_at
                 FROM readings
+                WHERE \(Self.supportedReading)
                 GROUP BY provider, file_key, window, source
                 ORDER BY provider, file_key, window, source
                 """).query([], Self.reading)
@@ -170,7 +171,7 @@ public final class SQLiteHistoryStore: HistoryStore, @unchecked Sendable {
 
     public func lastSnapshots() throws -> [SourceSnapshot] {
         let blobs = try locked {
-            try connection.prepare("SELECT json FROM last_snapshots ORDER BY source")
+            try connection.prepare("SELECT json FROM last_snapshots WHERE source <> 'ocgo' ORDER BY source")
                 .query([]) { $0.blob(0) }
         }
         let decoder = JSONDecoder()
@@ -193,7 +194,7 @@ public final class SQLiteHistoryStore: HistoryStore, @unchecked Sendable {
                 // key, so the account keeps its alias and color; other seats sharing the
                 // key get new ones. Only builds before T4b wrote such rows: since T4b no
                 // Claude or Codex identity is a bare key (`SeatIdentity.make`).
-                if let key = SeatIdentity.legacyKey(id.provider, id.identity) {
+                if let key = SeatIdentity.legacyKey(id.identity) {
                     let legacy = try connection.prepare(
                         "SELECT alias, color_index FROM aliases WHERE provider = ? AND identity = ?"
                     ).query([.text(id.provider.rawValue), .text(key)]) { row in
@@ -210,7 +211,7 @@ public final class SQLiteHistoryStore: HistoryStore, @unchecked Sendable {
                 let next = try connection.prepare(
                     "SELECT COALESCE(MAX(color_index) + 1, 0) FROM aliases WHERE provider = ?"
                 ).query([.text(id.provider.rawValue)]) { Int($0.int(0)) }.first ?? 0
-                let alias = id.provider == .go ? id.identity : "\(id.provider.rawValue)-\(next + 1)"
+                let alias = "\(id.provider.rawValue)-\(next + 1)"
                 try connection.prepare(
                     "INSERT INTO aliases (provider, identity, alias, color_index) VALUES (?, ?, ?, ?)"
                 ).run([.text(id.provider.rawValue), .text(id.identity), .text(alias), .int(Int64(next))])
@@ -359,6 +360,9 @@ public final class SQLiteHistoryStore: HistoryStore, @unchecked Sendable {
     private static func date(_ d: Date) -> SQLiteStatement.Value {
         .double(d.timeIntervalSinceReferenceDate)
     }
+
+    // Older databases can contain OpenCode Go readings. Skip them before decoding.
+    private static let supportedReading = "provider <> 'go' AND source <> 'ocgo'"
 
     private static let readingColumns =
         "provider, file_key, window, source, observed_at, used_percent, resets_at"

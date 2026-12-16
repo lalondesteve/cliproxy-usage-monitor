@@ -13,9 +13,13 @@ enum DropdownSnapshot {
 
     /// One provider row's hover card.
     static func hoverPNG(_ row: ProviderRow, clock: DropdownClock, scheme: ColorScheme) -> Data? {
+        hoverPNG(RowHover(row: row, clock: clock), scheme: scheme)
+    }
+
+    /// Any section's hover card.
+    static func hoverPNG(_ hover: RowHover, scheme: ColorScheme) -> Data? {
         let palette = DropdownPalette.forScheme(scheme)
-        return png(RowHoverView(hover: RowHover(row: row, clock: clock)).background(palette.surface),
-                   scheme: scheme)
+        return png(RowHoverView(hover: hover).background(palette.surface), scheme: scheme)
     }
 
     /// Lays out `view` at its fitting size in an `NSHostingView` and draws it with
@@ -36,7 +40,8 @@ enum DropdownSnapshot {
             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
             colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) {
             big.size = size
-            target = big
+            // Tagged sRGB so the palette's sRGB colors land in the PNG unchanged.
+            target = big.retagging(with: .sRGB) ?? big
         } else {
             target = rep
         }

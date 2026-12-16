@@ -111,7 +111,7 @@ enum StatusAssets {
         switch provider {
         case .claude: "claude"
         case .codex: "codex"
-        case .go: "opencode"
+        case .gemini: "gemini"
         }
     }
 
@@ -119,7 +119,7 @@ enum StatusAssets {
         switch provider {
         case .claude: "Claude"
         case .codex: "Codex"
-        case .go: "OpenCode Go"
+        case .gemini: "Gemini"
         }
     }
 

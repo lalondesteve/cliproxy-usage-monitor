@@ -8,6 +8,7 @@ struct CliproxyClient: Sendable {
     static let routingStrategyPath = "/v0/management/routing/strategy"
     static let configPath = "/v0/management/config"
     static let quotaHistoryPath = "/v8/management/quota/history"
+    static let apiCallPath = "/v8/management/requests/api-call"
 
     let config: SourceConfig
     let transport: any HTTPTransport
@@ -39,12 +40,25 @@ struct CliproxyClient: Sendable {
     /// Exactly one request, or none when there is no key: a request without one can
     /// only fail, and failed attempts count towards cliproxy's 30-minute IP ban.
     func get(_ path: String, query: [URLQueryItem] = []) async -> Result<Data, SourceError> {
+        await send(method: "GET", path: path, query: query, body: nil)
+    }
+
+    func post(_ path: String, body: Data) async -> Result<Data, SourceError> {
+        await send(method: "POST", path: path, query: [], body: body)
+    }
+
+    private func send(method: String, path: String, query: [URLQueryItem],
+                      body: Data?) async -> Result<Data, SourceError> {
         guard let secret = config.secret, !secret.isEmpty else { return .failure(.unauthorized) }
         guard let url = url(path, query: query) else { return .failure(.unreachable) }
         var r = URLRequest(url: url)
-        r.httpMethod = "GET"
+        r.httpMethod = method
         r.setValue("application/json", forHTTPHeaderField: "Accept")
         r.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
+        if let body {
+            r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            r.httpBody = body
+        }
         let data: Data
         let response: HTTPURLResponse
         do {
@@ -79,11 +93,13 @@ struct CliproxyClient: Sendable {
 }
 
 /// Provider names used by cliproxy and the fork; `"anthropic"` is the fork's name
-/// for Claude. Other providers (Gemini, ...) are out of scope and give nil.
+/// for Claude, and `"antigravity"` feeds the pooled Gemini row. Other providers
+/// (such as Gemini CLI `"gemini"`) are out of scope and give nil.
 func cliproxyProvider(_ name: String?) -> Provider? {
     switch name?.lowercased() {
     case "claude", "anthropic": .claude
     case "codex": .codex
+    case "antigravity": .gemini
     default: nil
     }
 }

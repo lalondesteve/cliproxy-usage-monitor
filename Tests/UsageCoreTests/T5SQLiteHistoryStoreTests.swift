@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-import UsageCore
+@testable import UsageCore
 
 /// T5: the SQLite history store, against a temporary file database.
 @Suite("T5 SQLite history store")
@@ -118,14 +118,12 @@ struct T5SQLiteHistoryStoreTests {
         let c1 = AccountID(provider: .claude, identity: "1a2b3c4d")
         let c2 = AccountID(provider: .claude, identity: "x@example.com")
         let x1 = AccountID(provider: .codex, identity: "chatgpt-acc-1")
-        let g1 = AccountID(provider: .go, identity: "team-a")
         do {
             let store = try open()
-            // plan.md: `claude-1`, ... in first-sight order; Go keeps its name (`team-a`).
+            // Number each provider's accounts in first-sight order.
             #expect(try store.alias(for: c1) == ("claude-1", 0))
             #expect(try store.alias(for: c2) == ("claude-2", 1))
             #expect(try store.alias(for: x1) == ("codex-1", 0))
-            #expect(try store.alias(for: g1) == ("team-a", 0))
             #expect(try store.alias(for: c1) == ("claude-1", 0))
             store.close()
         }
@@ -133,7 +131,6 @@ struct T5SQLiteHistoryStoreTests {
         let store = try open()
         #expect(try store.alias(for: c2) == ("claude-2", 1))
         #expect(try store.alias(for: c1) == ("claude-1", 0))
-        #expect(try store.alias(for: g1) == ("team-a", 0))
         #expect(try store.alias(for: AccountID(provider: .claude, identity: "9f9f9f9f")) == ("claude-3", 2))
         #expect(try store.alias(for: x1) == ("codex-1", 0))
     }
@@ -141,7 +138,6 @@ struct T5SQLiteHistoryStoreTests {
     @Test func lastSnapshotsSurviveReopen() throws {
         let t = date("2026-11-22T11:58:03.123456Z")
         let claude = AccountID(provider: .claude, identity: "1a2b3c4d")
-        let teamB = AccountID(provider: .go, identity: "team-b")
         let first = SourceSnapshot(source: .cliproxy, takenAt: t.addingTimeInterval(-60), accounts: [],
                                    readings: [], unclassified: [], routing: nil)
         let cliproxy = SourceSnapshot(
@@ -149,36 +145,63 @@ struct T5SQLiteHistoryStoreTests {
             accounts: [AccountSnapshot(
                 id: claude, fileKey: "claude-1a2b3c4d-x@example.com.json", email: "x@example.com",
                 enabled: true, unavailable: [.upstreamUnavailable], requestCounter: 1500,
-                routing: AccountRouting(priority: 0, weight: 1), polledAt: nil, pollError: nil)],
+                routing: AccountRouting(priority: 0, weight: 1))],
             readings: [reading(used: 30, resets: t.addingTimeInterval(3600), at: t)],
             unclassified: [UnclassifiedReading(provider: .codex, fileKey: "codex-a.json", lengthSeconds: nil,
                                                usedPercent: 4, resetsAt: nil, observedAt: t)],
             routing: RoutingConfig(strategy: .fillFirst, sessionAffinity: true, forcedAccount: nil))
-        let ocgo = SourceSnapshot(
-            source: .ocgo, takenAt: t,
-            accounts: [
-                AccountSnapshot(id: AccountID(provider: .go, identity: "team-a"), fileKey: "team-a",
-                                email: nil, enabled: true, unavailable: [.notForcedAccount],
-                                requestCounter: nil, routing: nil, polledAt: nil, pollError: nil),
-                AccountSnapshot(id: teamB, fileKey: "team-b", email: nil, enabled: true,
-                                unavailable: [.coolingDown(until: t.addingTimeInterval(2400))],
-                                requestCounter: nil, routing: nil, polledAt: t, pollError: "boom"),
-            ],
-            readings: [], unclassified: [],
-            routing: RoutingConfig(strategy: .mostHeadroom, sessionAffinity: false, forcedAccount: teamB))
         do {
             let store = try open()
             try store.saveLastSnapshot(first)
-            try store.saveLastSnapshot(ocgo)
             try store.saveLastSnapshot(cliproxy)
             store.close()
         }
 
         let store = try open()
         let restored = try store.lastSnapshots()
-        #expect(restored.count == 2)
-        #expect(restored.first { $0.source == .cliproxy } == cliproxy)
-        #expect(restored.first { $0.source == .ocgo } == ocgo)
+        #expect(restored == [cliproxy])
+    }
+
+    @Test func restoresCliproxyHistoryFromADatabaseWithLegacyGoData() throws {
+        let observedAt = now.addingTimeInterval(-60)
+        let r = reading(at: observedAt)
+        let id = AccountID(provider: .claude, identity: "1a2b3c4d:x@example.com")
+        let snapshot = SourceSnapshot(
+            source: .cliproxy, takenAt: now,
+            accounts: [AccountSnapshot(id: id, fileKey: r.fileKey, email: "x@example.com",
+                                       enabled: true, unavailable: [], requestCounter: 1, routing: nil)],
+            readings: [], unclassified: [], routing: nil)
+        do {
+            let store = try open()
+            try store.append([r])
+            try store.saveLastSnapshot(snapshot)
+            store.close()
+        }
+
+        let legacy = try SQLiteConnection(path: db.path)
+        defer { legacy.close() }
+        try legacy.prepare("""
+            INSERT INTO readings (provider, file_key, window, source, observed_at, used_percent)
+            VALUES ('go', ?, 'fiveHour', 'ocgo', ?, 50)
+            """).run([.text(r.fileKey), .double(now.timeIntervalSinceReferenceDate)])
+        let oldSnapshot = Data("""
+            {"source":"ocgo","takenAt":\(now.timeIntervalSinceReferenceDate),
+             "accounts":[],"readings":[],"unclassified":[]}
+            """.utf8)
+        try legacy.prepare("INSERT INTO last_snapshots (source, taken_at, json) VALUES ('ocgo', ?, ?)")
+            .run([.double(now.timeIntervalSinceReferenceDate), .blob(oldSnapshot)])
+
+        let store = try open()
+        #expect(try store.latestReadings() == [r])
+        #expect(try store.readings(fileKeys: [r.fileKey], .fiveHour, from: observedAt, to: now) == [r])
+        let ledger = Ledger(store: store, settings: PoolSettings())
+        try ledger.restore()
+        #expect(ledger.accounts.map(\.id) == [id])
+        #expect(ledger.latest(id, .fiveHour)?.reading == r)
+        #expect(try legacy.prepare("SELECT count(*) FROM readings WHERE provider = 'go'")
+            .query([]) { $0.int(0) } == [1])
+        #expect(try legacy.prepare("SELECT count(*) FROM last_snapshots WHERE source = 'ocgo'")
+            .query([]) { $0.int(0) } == [1])
     }
 
     /// A late snapshot (12:04 arriving after 12:05) or a second one with the same
@@ -190,7 +213,7 @@ struct T5SQLiteHistoryStoreTests {
                 accounts: [AccountSnapshot(
                     id: AccountID(provider: .claude, identity: "1a2b3c4d"), fileKey: "a.json",
                     email: nil, enabled: true, unavailable: [], requestCounter: counter,
-                    routing: nil, polledAt: nil, pollError: nil)],
+                    routing: nil)],
                 readings: [], unclassified: [], routing: nil)
         }
         let at1205 = snapshot("2026-11-22T12:05:00Z", counter: 1502)
@@ -304,7 +327,6 @@ struct T5SQLiteHistoryStoreTests {
         #expect(try store.lastObservation(.claude, source: .forkPoller) == date("2026-11-22T09:59:00Z"))
         #expect(try store.lastObservation(.claude, source: .passive) == date("2026-11-22T13:00:00Z"))
         #expect(try store.lastObservation(.codex, source: .forkPoller) == date("2026-11-22T09:50:00Z"))
-        #expect(try store.lastObservation(.go, source: .ocgo) == nil)
     }
 
     @Test func readingsFilterByFileWindowAndInclusiveRange() throws {

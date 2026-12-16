@@ -21,7 +21,6 @@ Labels (UTC, 2026-11-22):
 |---|---|---|---|---|
 | claude | round-robin | fork (`forkPoller`) | 10:30 to 11:30 | 08:00-10:30, 11:30-19:00 |
 | codex | fill-first | local (`passive`) | 09:30 to 10:30 | 08:00-09:30, 10:30-17:25 |
-| go | most-headroom | local (`ocgo`) | 09:40 to 10:40 | 08:00-09:40, 10:40-17:40 |
 
 A lockout starts at the first sample where every account is at 100% used, and ends
 when the first empty account's 5-hour window resets.
@@ -58,21 +57,6 @@ Start: codex-1 40% used, resets 12:30; codex-2 70% used, resets 10:30. Demand 4,
   and, being first, takes everything: 36 at 15:30, 59 at 17:25. codex-2 resets at
   15:30 and stays idle (0%, reset unset).
 
-## Go: most-headroom, two accounts
-
-Start: team-a 28% used (72 left), resets 13:00; team-b 52% used (48 left), resets
-10:40. Demand 5, 7, 5, 7, ... (1.2 per minute), to the account with the most left,
-split evenly once they are level.
-
-- 08:00-08:20: team-a takes 5 + 7 + 5 + 7 = 24 and is level with team-b at 48 left.
-- 08:20-09:40: both drain together, 6 each per 10 minutes, and reach 100 used at
-  09:40 (52 + 8 x 6). **Lockout starts 09:40.**
-- 10:40: team-b resets. **Lockout ends 10:40.** New window to 15:40.
-- 10:40-13:00: team-b +1 per 5 min: 28 at 13:00. 13:00: team-a resets (to 18:00) and
-  has more left, so it takes everything until it is level at 28 used (15:20). Both
-  +0.5 per 5 min to 30 at 15:40. 15:40: team-b resets (to 20:40) and takes everything:
-  24 at 17:40.
-
 ## What the backtest expects (Backtest, T11dBacktestTests)
 
 - The observed lockouts the harness finds in each history equal the label, and none
@@ -81,8 +65,8 @@ split evenly once they are level.
   reproduces it within 15 minutes, start (clipped to the forecast time during the
   lockout) and end. The 08:00 and 08:05 forecasts have too few readings.
 - Every forecast made in the stretch where the pool stayed above 0 for the hour
-  before it and the 5 hours after it is `safe`: claude 12:30-14:00, codex 11:30-12:25,
-  go 11:40-12:40. No forecast anywhere in the histories is a false alarm or a miss,
+  before it and the 5 hours after it is `safe`: Claude 12:30-14:00 and Codex 11:30-12:25. No forecast in the
+  histories is a false alarm or a miss,
   including the late ones whose 5 hours run past the last reading: those are judged
   as far as the readings go.
 - Replayed only to 09:00, the Claude history still shows the 10:30 lockout, but it

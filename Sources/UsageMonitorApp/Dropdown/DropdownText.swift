@@ -13,20 +13,8 @@ enum DropdownText {
         switch p {
         case .claude: "Claude"
         case .codex: "Codex"
-        case .go: "Go"
+        case .gemini: "Gemini"
         }
-    }
-
-    static func sourceName(_ k: SourceKind) -> String {
-        switch k {
-        case .cliproxy: "cliproxy"
-        case .ocgo: "ocgo"
-        }
-    }
-
-    /// The source that feeds a provider (Claude and Codex come through cliproxy).
-    static func source(for p: Provider) -> SourceKind {
-        p == .go ? .ocgo : .cliproxy
     }
 
     /// "48%", or a range with unknown accounts: "41-74%".
@@ -40,34 +28,73 @@ enum DropdownText {
     static func percent(_ v: Double) -> String { "\(Int(v.rounded()))%" }
 
     /// The number beside a line: the usable share for the 5-hour window (as in the
-    /// menubar), the quota for weekly and monthly ("59% left across 3").
+    /// menubar), and the quota for the weekly window.
     static func headline(_ g: WindowGauge?) -> String {
         guard let g else { return "--" }
         return percent(g.window == .fiveHour ? g.usable : g.quota)
     }
 
-    /// Bottom right of the 5-hour line: "reset in 5h" when every enabled account is
-    /// full and usable, else the time to `nextRefill`, else nothing.
-    static func countdown(_ g: WindowGauge?, now: Date) -> String? {
-        guard let g else { return nil }
-        if g.allFull { return "reset in 5h" }
-        guard let refill = g.nextRefill else { return nil }
-        return countdown(to: refill.at, now: now)
-    }
-
+    /// "resets in 2h 10m" to a single account's reset (Antigravity).
     static func countdown(to reset: Date, now: Date) -> String {
         let seconds = reset.timeIntervalSince(now)
         guard seconds > 0 else { return "reset due" }
-        return "reset in " + duration(minutes: Int((seconds / 60).rounded(.up)))
+        return "resets in " + duration(minutes: Int((seconds / 60).rounded(.up)))
     }
 
-    /// Under the weekly percent: "reset in 2d 3h" to the soonest weekly reset still
-    /// ahead among the window's accounts; nil when none is known.
-    static func resetCountdown(_ g: WindowGauge?, now: Date) -> String? {
-        guard let next = g?.accounts.compactMap(\.resetsAt).filter({ $0 > now }).min() else {
-            return nil
-        }
-        return countdown(to: next, now: now)
+    /// The soonest weekly reset still ahead among the window's accounts.
+    static func nextReset(_ g: WindowGauge?, now: Date) -> Date? {
+        g?.accounts.compactMap(\.resetsAt).filter { $0 > now }.min()
+    }
+
+    /// Under the 5h bar: "Refill +22% in 50m (14:10)" (Pool rule 5).
+    static func refill(_ r: WindowGauge.NextRefill, _ c: DropdownClock) -> String {
+        "Refill \(refillShort(r, c)) (\(clock(r.at, c)))"
+    }
+
+    /// "+22% in 50m", or "+22% due" once the time has passed.
+    static func refillShort(_ r: WindowGauge.NextRefill, _ c: DropdownClock) -> String {
+        let gain = "+\(Int(r.poolGain.rounded()))%"
+        let seconds = r.at.timeIntervalSince(c.now)
+        guard seconds > 0 else { return "\(gain) due" }
+        return "\(gain) in " + duration(minutes: Int((seconds / 60).rounded(.up)))
+    }
+
+    /// "55% raw quota" when the 5h quota and usable share differ as printed (Pool rule 4).
+    static func rawQuota(_ g: WindowGauge?) -> String? {
+        guard let g, let usable = g.usable, let quota = g.quota else { return nil }
+        let q = percent(quota)
+        return q == percent(usable) ? nil : "\(q) raw quota"
+    }
+
+    /// "3 seats", "1 seat", "1 account".
+    static func count(_ n: Int, _ noun: String) -> String { n == 1 ? "1 \(noun)" : "\(n) \(noun)s" }
+
+    /// Within this long, a projected lockout turns the 5h bar to the low tone.
+    static let lockoutSoonWindow: TimeInterval = 60 * 60
+
+    static func lockoutSoon(_ f: ForecastSummary?, _ c: DropdownClock) -> Bool {
+        guard case .lockout(let from, _) = f?.lockout else { return false }
+        return from.timeIntervalSince(c.now) <= lockoutSoonWindow
+    }
+
+    /// Within this many points of the pace, the weekly reads "On pace".
+    static let paceTolerance: Double = 10
+
+    /// "On pace", "Ahead of pace" (more left than the week's share), or "Behind pace".
+    static func paceVerdict(remaining: Double, pace: Double) -> (text: String, behind: Bool) {
+        let diff = remaining - pace * 100
+        if diff < -paceTolerance { return ("Behind pace", true) }
+        if diff > paceTolerance { return ("Ahead of pace", false) }
+        return ("On pace", false)
+    }
+
+    /// Under the weekly bar: "claude-1 runs out Wed 18:00", or "2 seats run out, first
+    /// Tue 09:00". nil when no account runs out before its reset.
+    static func runOutWarning(_ f: ForecastSummary, _ c: DropdownClock) -> String? {
+        let outs = f.weekly.compactMap { w in w.runOut.map { (w.alias, $0) } }.sorted { $0.1 < $1.1 }
+        guard let first = outs.first else { return nil }
+        if outs.count == 1 { return "\(first.0) runs out \(clock(first.1, c))" }
+        return "\(outs.count) seats run out, first \(clock(first.1, c))"
     }
 
     /// "40m", "1h 05m", "5h", "2d 3h".
@@ -77,13 +104,6 @@ enum DropdownText {
         let h = m / 60
         if h >= 24 { return h % 24 == 0 ? "\(h / 24)d" : "\(h / 24)d \(h % 24)h" }
         return m % 60 == 0 ? "\(h)h" : "\(h)h " + String(format: "%02dm", m % 60)
-    }
-
-    /// "usable 38%, quota 55%" when the two differ as printed.
-    static func usableAndQuota(_ g: WindowGauge?) -> String? {
-        guard let g, let usable = g.usable, let quota = g.quota else { return nil }
-        let u = percent(usable), q = percent(quota)
-        return u == q ? nil : "usable \(u), quota \(q)"
     }
 
     /// "2 of 3 known" while some account is unknown.
@@ -103,6 +123,18 @@ enum DropdownText {
     /// is marked in its own hover line instead.
     static func isStale(_ g: WindowGauge?) -> Bool {
         g?.accounts.contains { $0.remaining != nil && $0.stale } ?? false
+    }
+
+    /// The oldest stale reading behind the number, if any.
+    static func staleSince(_ g: WindowGauge?) -> Date? {
+        g?.accounts.compactMap { $0.remaining != nil && $0.stale ? $0.observedAt : nil }.min()
+    }
+
+    /// "42m", "2h 05m", "3d": time since `date`, for badges.
+    static func elapsed(_ date: Date, now: Date) -> String {
+        let minutes = max(0, Int(now.timeIntervalSince(date) / 60))
+        if minutes >= 24 * 60 { return "\(minutes / (24 * 60))d" }
+        return duration(minutes: minutes)
     }
 
     /// "just now", "3m ago", "2h 05m ago", "3d ago".
@@ -154,18 +186,17 @@ enum DropdownText {
 
     enum Severity: Equatable { case normal, warning, error }
 
-    static func sourceStatus(_ k: SourceKind, _ s: SourceStatus, _ c: DropdownClock)
+    static func sourceStatus(_ s: SourceStatus, _ c: DropdownClock)
         -> (text: String, severity: Severity) {
-        let name = sourceName(k)
         switch s {
         case .ok(let at):
-            return ("\(name): updated \(age(at, now: c.now))", .normal)
+            return ("cliproxy: updated \(age(at, now: c.now))", .normal)
         case .authStopped(let e):
-            return ("\(name): \(error(e)), polling stopped. Fix it in Setup.", .error)
+            return ("cliproxy: \(error(e)), polling stopped. Fix it in Setup.", .error)
         case .failing(let e, let since):
-            return ("\(name): \(error(e)) since \(clock(since, c)), retrying", .warning)
+            return ("cliproxy: \(error(e)) since \(clock(since, c)), retrying", .warning)
         case .notConfigured:
-            return ("\(name): not configured", .normal)
+            return ("cliproxy: not configured", .normal)
         }
     }
 

@@ -32,11 +32,10 @@ enum Wiring {
             }
             let transport = URLSessionTransport()
             return Environment(settingsStore: SettingsStore(), secrets: Keychain(),
-                               transport: transport, clock: SystemNowProvider(), databasePath: path,
-                               antigravitySource: AntigravitySource(transport: transport))
+                               transport: transport, clock: SystemNowProvider(), databasePath: path)
         }
 
-        /// Development: the proxy sources answer from a capture folder laid out like
+        /// CLIProxy responses come from a capture folder laid out like
         /// `Tests/UsageCoreTests/Fixtures/live/`. Nothing real is touched: settings live
         /// in their own UserDefaults suite (reset at each launch, never the standard
         /// one), secrets in memory, history in memory. With `now` (the capture time) the
@@ -59,7 +58,6 @@ enum Wiring {
             let transport = FixtureDirectoryTransport(directory: directory)
             var settings = AppSettings()
             if transport.serves(CliproxyPaths.credentials) { settings.cliproxyURL = URL(string: "http://fixtures.invalid:8317") }
-            if transport.serves(OcgoPaths.status) { settings.ocgoURL = URL(string: "http://fixtures.invalid:8320") }
             try store.save(settings)
             let offset = now?.timeIntervalSinceNow ?? 0
             return Environment(settingsStore: store,
@@ -93,18 +91,13 @@ enum Wiring {
     ///
     /// Reads the Keychain, which may block while macOS shows a prompt: call it off the
     /// main thread. The secret is read only when the source has a URL.
-    static func savedConfig(_ kind: SourceKind, settings: AppSettings,
-                            secrets: any SecretStore) -> SourceConfig? {
-        let url: URL? = switch kind {
-        case .cliproxy: settings.cliproxyURL
-        case .ocgo: settings.ocgoURL
-        }
-        guard let url else { return nil }
+    static func savedConfig(settings: AppSettings, secrets: any SecretStore) -> SourceConfig? {
+        guard let url = settings.cliproxyURL else { return nil }
         let secret: String?
         do {
-            secret = try secrets.read(Keychain.Account.secret(for: kind))
+            secret = try secrets.read(.cliproxyKey)
         } catch {
-            log("\(kind) secret unreadable (\(error)); polling without it")
+            log("cliproxy key unreadable (\(error)); polling without it")
             secret = nil
         }
         return SourceConfig(url: url, secret: secret)
@@ -119,17 +112,17 @@ enum Wiring {
         let transport = env.transport
         let clock = env.clock
         return PollSetup(
-            savedConfig: { kind in
-                savedConfig(kind, settings: settingsStore.load() ?? AppSettings(), secrets: secrets)
+            savedConfig: { _ in
+                savedConfig(settings: settingsStore.load() ?? AppSettings(), secrets: secrets)
             },
-            makeSource: { kind, config in
-                switch kind {
-                case .cliproxy: CliproxySource(config: config, transport: transport, now: clock)
-                case .ocgo: OcgoSource(config: config, transport: transport, now: clock)
-                }
+            makeSource: { _, config in
+                CliproxySource(config: config, transport: transport, now: clock)
             },
             makeForkSource: { config in
                 CliproxyForkHistorySource(config: config, transport: transport)
+            },
+            makeGeminiSource: { config in
+                CliproxyGeminiQuotaSource(config: config, transport: transport, now: clock)
             })
     }
 
@@ -264,10 +257,11 @@ final class AppPipeline {
         tasks.append(Task { await coordinator.run(power: power) })
     }
 
-    /// One poll now (the menu's Refresh). Folded into a poll already running.
+    /// One poll now (the menu's Refresh). Folded into a poll already running, and
+    /// bypasses the hourly Gemini throttle.
     func refresh() {
         let coordinator = self.coordinator
-        Task { await coordinator.tick() }
+        Task { await coordinator.refresh() }
     }
 
     func stop() {
@@ -305,10 +299,6 @@ enum CliproxyPaths {
     static let config = "/v0/management/config"
 }
 
-enum OcgoPaths {
-    static let status = "/_ocgo/status"
-}
-
 /// Answers each request from a capture folder by URL path, ignoring host and query;
 /// 404 for a path with no file. File names are the ones
 /// `scripts/capture-fixtures.sh` writes.
@@ -318,7 +308,6 @@ struct FixtureDirectoryTransport: HTTPTransport {
         CliproxyPaths.quotaHistory: "cliproxy-quota-history-24h.json",
         CliproxyPaths.routingStrategy: "cliproxy-routing-strategy.json",
         CliproxyPaths.config: "cliproxy-config-routing.json",
-        OcgoPaths.status: "ocgo-status.json",
     ]
 
     let directory: URL

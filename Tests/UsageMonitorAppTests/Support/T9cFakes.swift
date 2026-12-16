@@ -65,7 +65,6 @@ final class T9cFakeSecretStore: SecretStore, @unchecked Sendable {
     func note(_ entry: String) { lock.withLock { writeLog.append(entry) } }
     func failReads(_ account: Keychain.Account) { lock.withLock { _ = failReads.insert(account) } }
     func failWrites(_ accounts: Set<Keychain.Account>) { lock.withLock { failWrites = accounts } }
-    func failAllWrites() { failWrites([.cliproxyKey, .ocgoToken, .debugTestToken]) }
 
     /// The next read blocks until the gate is released, like a pending Keychain prompt,
     /// and then reads the values current at that time.

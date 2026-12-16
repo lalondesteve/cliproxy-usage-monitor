@@ -8,7 +8,6 @@ import Foundation
 /// - cliproxy: the credential list (`UsageSource.fetch`), then the fork's
 ///   `quota/history` (one request for every provider). An auth error from the first
 ///   skips the second.
-/// - ocgo: `/_ocgo/status`.
 /// - Antigravity: model quotas and the Claude and GPT quota summary from the local login.
 ///
 /// Auth latch: an auth error (`SourceError.isAuthError`: 401, or a 403 for remote
@@ -54,6 +53,12 @@ public actor PollCoordinator: PollControl {
         let config: SourceConfig
         let source: any UsageSource
         let fork: (any ForkHistorySource)?
+        let gemini: (any GeminiQuotaSource)?
+    }
+
+    private enum GeminiPollAttempt {
+        case succeeded(at: Date)
+        case failed(at: Date)
     }
 
     private let setup: PollSetup
@@ -62,6 +67,8 @@ public actor PollCoordinator: PollControl {
     private let clock: any NowProvider
     private let scheduler: any PollScheduler
     private let interval: TimeInterval
+    private let geminiPollInterval: TimeInterval
+    private let geminiRetryInterval: TimeInterval
     private let build: DashboardBuilder
     private let antigravitySource: AntigravitySource?
 
@@ -73,6 +80,7 @@ public actor PollCoordinator: PollControl {
     private var lastAccepted: [SourceKind: Date] = [:]
     private var forkStates: [Provider: ForkProviderState] = [:]
     private var forkRouteMissing = false
+    private var geminiAttempts: [String: GeminiPollAttempt] = [:]
     private var sleepStartedAt: Date?
     private var wakeWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     private var revisions: [SourceKind: Int] = [:]
@@ -81,6 +89,7 @@ public actor PollCoordinator: PollControl {
     private var polling = false
     private var pending: Set<SourceKind> = []
     private var antigravityPending = false
+    private var forceGeminiPending = false
 
     /// The last model published.
     public private(set) var model: DashboardModel?
@@ -94,6 +103,8 @@ public actor PollCoordinator: PollControl {
                 settings: PoolSettings, clock: any NowProvider,
                 scheduler: any PollScheduler = SystemPollScheduler(),
                 interval: TimeInterval = PollCoordinator.defaultInterval,
+                geminiPollInterval: TimeInterval = CliproxyGeminiQuotaSource.pollInterval,
+                geminiRetryInterval: TimeInterval = CliproxyGeminiQuotaSource.retryInterval,
                 antigravitySource: AntigravitySource? = nil,
                 build: @escaping DashboardBuilder = PoolEngine.dashboard(ledger:settings:sources:now:)) {
         self.setup = setup
@@ -103,6 +114,8 @@ public actor PollCoordinator: PollControl {
         self.clock = clock
         self.scheduler = scheduler
         self.interval = interval
+        self.geminiPollInterval = geminiPollInterval
+        self.geminiRetryInterval = geminiRetryInterval
         self.antigravitySource = antigravitySource
         self.build = build
         (models, continuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
@@ -179,6 +192,11 @@ public actor PollCoordinator: PollControl {
         await poll(Set(SourceKind.allCases), includeAntigravity: true)
     }
 
+    /// Manual Refresh: polls every configured source and bypasses the hourly Gemini throttle.
+    public func refresh() async {
+        await poll(Set(SourceKind.allCases), includeAntigravity: true, forceGemini: true)
+    }
+
     /// Between `.willSleep` and `.didWake`.
     public var isAsleep: Bool { sleepStartedAt != nil }
 
@@ -232,11 +250,10 @@ public actor PollCoordinator: PollControl {
         for w in waiters.values { w.resume() }
     }
 
-    /// Where T11 reads this provider's history: the fork when the last history
-    /// response served it, otherwise (paused, a 404 route, no fork, OpenCode Go) the
-    /// app's own readings.
+    /// Uses fork history when the latest response served this provider. Falls back
+    /// to local readings when polling is paused or the fork route is unavailable.
     public func historyOrigin(_ provider: Provider) -> HistoryOrigin {
-        guard provider != .go, configured[.cliproxy]?.fork != nil, !forkRouteMissing,
+        guard configured[.cliproxy]?.fork != nil, !forkRouteMissing,
               forkStates[provider] == .served else { return .local }
         return .fork
     }
@@ -257,7 +274,10 @@ public actor PollCoordinator: PollControl {
             configured[kind] = saved
             latches[kind] = nil
             statuses[kind] = lastStatus(kind)
-            if kind == .cliproxy { forkRouteMissing = false }
+            if kind == .cliproxy {
+                forkRouteMissing = false
+                geminiAttempts = [:]
+            }
             await poll([kind])
             return result
         }
@@ -270,6 +290,7 @@ public actor PollCoordinator: PollControl {
             revisions[kind, default: 0] += 1
             latches[kind] = nil
             statuses[kind] = lastStatus(kind)
+            if kind == .cliproxy { geminiAttempts = [:] }
             await poll([kind])
         case .failure(let e) where e.isAuthError:
             revisions[kind, default: 0] += 1
@@ -286,7 +307,10 @@ public actor PollCoordinator: PollControl {
         latches[kind] = nil
         statuses[kind] = lastStatus(kind)
         configured[kind] = Self.configure(kind, setup: setup)
-        if kind == .cliproxy { forkRouteMissing = false }
+        if kind == .cliproxy {
+            forkRouteMissing = false
+            geminiAttempts = [:]
+        }
         if configured[kind] != nil {
             await poll([kind])
         } else {
@@ -304,22 +328,29 @@ public actor PollCoordinator: PollControl {
 
     /// Polls `kinds`. A call that arrives while a poll runs is folded into it, so a
     /// source never has two requests in flight.
-    private func poll(_ kinds: Set<SourceKind>, includeAntigravity: Bool = false) async {
+    private func poll(_ kinds: Set<SourceKind>, includeAntigravity: Bool = false,
+                      forceGemini: Bool = false) async {
         start()
         pending.formUnion(kinds)
         if includeAntigravity, antigravitySource != nil {
             antigravityPending = true
+        }
+        if forceGemini {
+            forceGeminiPending = true
         }
         guard !polling else { return }
         polling = true
         while !pending.isEmpty || antigravityPending {
             let batch = pending
             let includeAntigravity = antigravityPending
+            let forceGeminiNow = forceGeminiPending
             pending = []
             antigravityPending = false
+            forceGeminiPending = false
             await withTaskGroup(of: Void.self) { group in
-                if batch.contains(.cliproxy) { group.addTask { await self.pollCliproxy() } }
-                if batch.contains(.ocgo) { group.addTask { _ = await self.fetch(.ocgo) } }
+                if batch.contains(.cliproxy) {
+                    group.addTask { await self.pollCliproxy(forceGemini: forceGeminiNow) }
+                }
                 if includeAntigravity { group.addTask { await self.pollAntigravity() } }
             }
             pruneIfDue()
@@ -333,22 +364,98 @@ public actor PollCoordinator: PollControl {
         antigravity = await antigravitySource.fetch(now: clock.now)
     }
 
-    private func pollCliproxy() async {
-        // No history request once the Mac started going to sleep during the fetch.
+    private func pollCliproxy(forceGemini: Bool) async {
+        // No follow-up request once the Mac started going to sleep during the fetch.
         guard await fetch(.cliproxy), sleepStartedAt == nil,
-              let fork = configured[.cliproxy]?.fork, latches[.cliproxy] == nil else { return }
+              let configured = configured[.cliproxy], latches[.cliproxy] == nil else { return }
         let revision = revisions[.cliproxy, default: 0]
-        let result = await fork.fetch(range: historyRange())
-        guard revisions[.cliproxy, default: 0] == revision, latches[.cliproxy] == nil else { return }
-        switch result {
-        case .success(let response):
-            accept(response)
-        case .failure(.http(404)):
-            forkRouteMissing = true
-        case .failure(let e) where e.isAuthError:
-            fail(.cliproxy, e)
-        case .failure:
-            break   // keeps the last provider states; the next tick asks again
+        if let fork = configured.fork {
+            let result = await fork.fetch(range: historyRange())
+            guard revisions[.cliproxy, default: 0] == revision, latches[.cliproxy] == nil else { return }
+            switch result {
+            case .success(let response):
+                accept(response)
+            case .failure(.http(404)):
+                forkRouteMissing = true
+            case .failure(let e) where e.isAuthError:
+                fail(.cliproxy, e)
+                return
+            case .failure:
+                break   // keeps the last provider states; the next tick asks again
+            }
+        }
+        await pollCliproxyGemini(configured: configured, revision: revision, force: forceGemini)
+    }
+
+    /// Polls enabled Antigravity accounts via cliproxy `api-call` once per hour (or on
+    /// manual Refresh / after a reset passes), with a 5-minute retry backoff on
+    /// transient non-auth errors.
+    private func pollCliproxyGemini(configured: Configured, revision: Int, force: Bool) async {
+        guard let gemini = configured.gemini,
+              let targetProvider = configured.source as? any GeminiTargetProviding,
+              sleepStartedAt == nil, latches[.cliproxy] == nil else { return }
+        let targets = targetProvider.geminiTargets()
+        let activeKeys = Set(targets.map(\.fileKey))
+        geminiAttempts = geminiAttempts.filter { activeKeys.contains($0.key) }
+
+        for target in targets {
+            guard revisions[.cliproxy, default: 0] == revision,
+                  latches[.cliproxy] == nil, sleepStartedAt == nil else { return }
+            let now = clock.now
+            guard shouldPollGemini(target: target, now: now, force: force) else { continue }
+
+            let result = await gemini.fetch(target: target)
+            guard revisions[.cliproxy, default: 0] == revision, latches[.cliproxy] == nil else { return }
+            switch result {
+            case .success(let readings):
+                geminiAttempts[target.fileKey] = .succeeded(at: clock.now)
+                if !readings.isEmpty {
+                    attempt { try store.append(readings) }
+                    ledger.apply(readings: readings)
+                }
+            case .failure(let e) where e.isAuthError:
+                fail(.cliproxy, e)
+                return
+            case .failure:
+                geminiAttempts[target.fileKey] = .failed(at: clock.now)
+            }
+        }
+    }
+
+    private func shouldPollGemini(target: GeminiTarget, now: Date, force: Bool) -> Bool {
+        if force { return true }
+        let readings = latestGeminiReadings(fileKey: target.fileKey)
+        guard let previous = geminiAttempts[target.fileKey] else {
+            // On launch, reuse recent readings restored from SQLite until the hour is up.
+            if let oldest = readings.map(\.observedAt).min(),
+               now.timeIntervalSince(oldest) < geminiPollInterval,
+               !readings.contains(where: { r in r.resetsAt.map { $0 <= now } == true }) {
+                geminiAttempts[target.fileKey] = .succeeded(at: oldest)
+                return false
+            }
+            return true
+        }
+        switch previous {
+        case .succeeded(let last):
+            if now.timeIntervalSince(last) >= geminiPollInterval { return true }
+            // Also refresh once a known 5-hour or weekly reset passes between hourly polls.
+            if readings.contains(where: { r in r.resetsAt.map { last < $0 && $0 <= now } == true }) {
+                return true
+            }
+            return false
+        case .failed(let last):
+            return now.timeIntervalSince(last) >= geminiRetryInterval
+        }
+    }
+
+    private func latestGeminiReadings(fileKey: String) -> [SourceReading] {
+        guard let account = ledger.accounts.first(where: {
+            $0.id.provider == .gemini && $0.credentials.contains(where: { $0.fileKey == fileKey })
+        }) else { return [] }
+        return [WindowKind.fiveHour, .weekly].compactMap { window in
+            guard let reading = ledger.latest(account.id, window)?.reading,
+                  reading.fileKey == fileKey else { return nil }
+            return reading
         }
     }
 
@@ -476,6 +583,7 @@ public actor PollCoordinator: PollControl {
     private static func configure(_ kind: SourceKind, setup: PollSetup) -> Configured? {
         guard let config = setup.savedConfig(kind) else { return nil }
         return Configured(config: config, source: setup.makeSource(kind, config),
-                          fork: kind == .cliproxy ? setup.makeForkSource(config) : nil)
+                          fork: kind == .cliproxy ? setup.makeForkSource(config) : nil,
+                          gemini: kind == .cliproxy ? setup.makeGeminiSource(config) : nil)
     }
 }

@@ -9,14 +9,19 @@ import Foundation
 /// `takenAt` is the clock reading when the credential list arrived. Another failure of the
 /// strategy or config request leaves `routing` nil (unknown) instead of failing the
 /// poll, so the passive readings still arrive; `outOfRotation` needs the strategy.
-public struct CliproxySource: UsageSource {
+public struct CliproxySource: UsageSource, GeminiTargetProviding {
     public let kind: SourceKind = .cliproxy
     private let client: CliproxyClient
     private let clock: any NowProvider
+    private let targets = GeminiTargetBox()
 
     public init(config: SourceConfig, transport: any HTTPTransport, now: any NowProvider) {
         self.client = CliproxyClient(config: config, transport: transport)
         self.clock = now
+    }
+
+    public func geminiTargets() -> [GeminiTarget] {
+        targets.read()
     }
 
     /// The URL requests go to: the configured one without `/management.html`.
@@ -37,7 +42,9 @@ public struct CliproxySource: UsageSource {
             takenAt = clock.now
             switch CliproxyCredentialsParser.parse(data) {
             case .failure(let e): return .failure(e)
-            case .success(let l): list = l
+            case .success(let l):
+                list = l
+                targets.write(Self.geminiTargets(from: l))
             }
         }
 
@@ -91,8 +98,7 @@ public struct CliproxySource: UsageSource {
             }
             return AccountSnapshot(id: c.id, fileKey: c.fileKey, email: c.email,
                                    enabled: c.enabled, unavailable: unavailable,
-                                   requestCounter: c.requestCounter, routing: c.routing,
-                                   polledAt: nil, pollError: nil)
+                                   requestCounter: c.requestCounter, routing: c.routing)
         }
         var routing: RoutingConfig?
         if let strategy, let sessionAffinity {
@@ -103,4 +109,19 @@ public struct CliproxySource: UsageSource {
                               readings: list.readings, unclassified: list.unclassified,
                               routing: routing)
     }
+
+    static func geminiTargets(from list: CliproxyCredentialList) -> [GeminiTarget] {
+        list.credentials.compactMap { c in
+            guard c.id.provider == .gemini, c.enabled, let authIndex = c.authIndex else { return nil }
+            return GeminiTarget(fileKey: c.fileKey, authIndex: authIndex, projectID: c.projectID ?? "")
+        }
+    }
+}
+
+private final class GeminiTargetBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [GeminiTarget] = []
+
+    func read() -> [GeminiTarget] { lock.withLock { values } }
+    func write(_ next: [GeminiTarget]) { lock.withLock { values = next } }
 }

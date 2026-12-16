@@ -12,7 +12,7 @@ private typealias Harness = T9cHarness
 @MainActor
 struct T9cURLTests {
     private func parsed(_ text: String) -> Result<URL?, SetupFormError> {
-        SetupForm.parseURL(text, kind: .cliproxy)
+        SetupForm.parseURL(text)
     }
 
     /// plan.md "Setup screen": accept the management page URL and strip `/management.html`.
@@ -26,24 +26,23 @@ struct T9cURLTests {
         #expect(parsed("https://host.example/proxy/management.html")
             == .success(URL(string: "https://host.example/proxy")!))
         #expect(parsed("  ") == .success(nil))
-        #expect(parsed("ftp://host") == .failure(.invalidURL(.cliproxy)))
-        #expect(parsed("http://") == .failure(.invalidURL(.cliproxy)))
-        #expect(parsed("not a url") == .failure(.invalidURL(.cliproxy)))
+        #expect(parsed("ftp://host") == .failure(.invalidURL))
+        #expect(parsed("http://") == .failure(.invalidURL))
+        #expect(parsed("not a url") == .failure(.invalidURL))
     }
 
     @Test func credentialsInTheURLAreRefused() async throws {
-        #expect(parsed("https://user:password@host.example") == .failure(.credentialsInURL(.cliproxy)))
-        #expect(parsed("https://user@host.example") == .failure(.credentialsInURL(.cliproxy)))
-        #expect(SetupFormError.credentialsInURL(.cliproxy).message.contains("Management key"))
-        #expect(SetupFormError.credentialsInURL(.ocgo).message.contains("Client token"))
+        #expect(parsed("https://user:password@host.example") == .failure(.credentialsInURL))
+        #expect(parsed("https://user@host.example") == .failure(.credentialsInURL))
+        #expect(SetupFormError.credentialsInURL.message.contains("Management key"))
 
         let h = try await Harness().loaded()
         h.model.form.cliproxyURL = "https://user:password@host.example"
-        await h.model.test(.cliproxy)
+        await h.model.test()
         await h.model.save()
-        let message = SetupFormError.credentialsInURL(.cliproxy).message
+        let message = SetupFormError.credentialsInURL.message
         #expect(await h.calls.isEmpty)
-        #expect(h.model.testState(.cliproxy) == .failed(message))
+        #expect(h.model.testState == .failed(message))
         #expect(h.model.saveState == .failed(message))
         #expect(h.store.load() == savedSettings)
         let raw = h.suite.defaults.data(forKey: SettingsStore.key).map { String(decoding: $0, as: UTF8.self) }
@@ -58,10 +57,10 @@ struct T9cURLTests {
         settings.cliproxyURL = saved
         let h = try await Harness(settings: settings).loaded()
 
-        await h.model.test(.cliproxy)
+        await h.model.test()
         // Written differently but the same after normalizing: still the saved URL.
         h.model.form.cliproxyURL = "https://cliproxy.example/management.html"
-        await h.model.test(.cliproxy)
+        await h.model.test()
         let config = SourceConfig(url: saved, secret: "old-key")
         #expect(await h.calls == [.test(.cliproxy, config), .test(.cliproxy, config)])
 
@@ -77,43 +76,9 @@ struct T9cURLTests {
     }
 }
 
-@Suite("T9c Keychain failures")
+@Suite("T9c Settings save order")
 @MainActor
-struct T9cKeychainFailureTests {
-    /// The cliproxy key is written, then the ocgo token write fails. The key stays
-    /// written, the coordinator hears about it, and reverting to the old key writes it
-    /// back instead of reading as unchanged.
-    @Test func partialSaveMovesTheWrittenBaseline() async throws {
-        let h = try await Harness().loaded()
-        h.secrets.failWrites([.ocgoToken])
-        h.model.form.cliproxyKey.value = "new-key"
-        h.model.form.ocgoToken.value = "new-token"
-        h.model.form.menubarStyle = .compact
-        await h.model.save()
-        guard case .failed(let message) = h.model.saveState else {
-            Issue.record("expected a failed save, got \(h.model.saveState)")
-            return
-        }
-        #expect(message.contains("ocgo-proxy"))
-        #expect(h.secrets.stored[.cliproxyKey] == "new-key")
-        #expect(h.secrets.stored[.ocgoToken] == "old-token")
-        #expect(await h.calls == [.configChanged(.cliproxy)])
-        #expect(h.store.load() == savedSettings)
-        #expect(h.savedCallbacks.isEmpty)
-        #expect(h.model.form.cliproxyKey.value == "new-key")
-
-        h.secrets.failWrites([])
-        h.model.form.cliproxyKey.value = "old-key"
-        h.model.form.ocgoToken.value = "old-token"
-        await h.model.save()
-        #expect(h.model.saveState == .saved)
-        #expect(h.secrets.stored[.cliproxyKey] == "old-key")
-        #expect(h.secrets.stored[.ocgoToken] == "old-token")
-        #expect(h.secrets.writes == ["write cliproxy-key", "write cliproxy-key"])
-        #expect(await h.calls == [.configChanged(.cliproxy), .configChanged(.cliproxy)])
-        #expect(h.store.load()?.menubarStyle == .compact)
-    }
-
+struct T9cSettingsSaveOrderTests {
     /// Logs each configChanged with what UserDefaults and the Keychain hold for cliproxy
     /// at that moment, in the same log as the Keychain writes.
     private func logConfigChanged(_ h: Harness) async {
@@ -126,65 +91,32 @@ struct T9cKeychainFailureTests {
         }
     }
 
-    /// New URL and key, then the ocgo write fails: the new URL is saved with the new key
-    /// before the coordinator hears of it, so the new key never goes to the old host.
-    @Test func partialSaveStoresTheWrittenSourcesURL() async throws {
+    @Test func saveStoresTheURLAndKeyBeforePolling() async throws {
         let h = try await Harness().loaded()
         await logConfigChanged(h)
-        h.secrets.failWrites([.ocgoToken])
         h.model.form.cliproxyURL = "http://100.64.0.2:8317"
         h.model.form.cliproxyKey.value = "new-key"
-        h.model.form.ocgoToken.value = "new-token"
         h.model.form.menubarStyle = .compact
-        h.model.form.staleMinutes = "10"
         await h.model.save()
+        #expect(h.model.saveState == .saved)
         #expect(h.secrets.writes == ["write cliproxy-key",
                                      "configChanged cliproxy url=http://100.64.0.2:8317 key=new-key"])
         #expect(await h.calls == [.configChanged(.cliproxy)])
-        // Only the cliproxy URL is saved; the style and threshold wait for a full save.
-        var expected = savedSettings
-        expected.cliproxyURL = URL(string: "http://100.64.0.2:8317")
-        #expect(h.store.load() == expected)
-        #expect(h.model.settings == expected)
-        // The error says what was saved, so the user doesn't assume the old host stands.
-        guard case .failed(let message) = h.model.saveState else {
-            Issue.record("expected a failed save, got \(h.model.saveState)")
-            return
-        }
-        #expect(message.contains("The cliproxy settings were saved"))
-
-        // The retry saves the rest; cliproxy is already up to date.
-        h.secrets.failWrites([])
-        await h.model.save()
-        #expect(h.model.saveState == .saved)
-        var pool = savedSettings.pool
-        pool.staleAfter = 600
-        #expect(await h.calls == [.configChanged(.cliproxy), .configChanged(.ocgo), .poolSettingsChanged(pool)])
-        #expect(h.secrets.stored[.ocgoToken] == "new-token")
         #expect(h.store.load()?.menubarStyle == .compact)
-        #expect(h.store.load()?.cliproxyURL == URL(string: "http://100.64.0.2:8317"))
     }
 
-    /// URL and key both cleared, then the ocgo write fails: cliproxy is saved as not
-    /// configured before configChanged.
-    @Test func partialSaveOfAClearedSource() async throws {
+    @Test func saveClearsTheURLAndKeyBeforeChangingConfig() async throws {
         let h = try await Harness().loaded()
         await logConfigChanged(h)
-        h.secrets.failWrites([.ocgoToken])
         h.model.form.cliproxyURL = ""
         h.model.form.cliproxyKey.value = ""
-        h.model.form.ocgoToken.value = "new-token"
         await h.model.save()
+        #expect(h.model.saveState == .saved)
         #expect(h.secrets.writes == ["delete cliproxy-key", "configChanged cliproxy url=nil key=nil"])
         #expect(await h.calls == [.configChanged(.cliproxy)])
         var expected = savedSettings
         expected.cliproxyURL = nil
         #expect(h.store.load() == expected)
-
-        h.secrets.failWrites([])
-        await h.model.save()
-        #expect(h.model.saveState == .saved)
-        #expect(await h.calls == [.configChanged(.cliproxy), .configChanged(.ocgo)])
     }
 }
 
@@ -194,49 +126,49 @@ struct T9cTestValidationTests {
     /// A Test stopped by a form error shows it only until the input changes.
     @Test func formErrorsClearWhenTheFieldsChange() async throws {
         let h = try await Harness(secrets: [:]).loaded()
-        await h.model.test(.cliproxy)
-        #expect(h.model.testState(.cliproxy) == .failed(SetupFormError.missingKey.message))
+        await h.model.test()
+        #expect(h.model.testState == .failed(SetupFormError.missingKey.message))
         h.model.form.cliproxyKey.value = "new-key"
-        #expect(h.model.testState(.cliproxy) == .idle)
+        #expect(h.model.testState == .idle)
         h.model.form.cliproxyKey.value = ""
-        #expect(h.model.testState(.cliproxy) == .failed(SetupFormError.missingKey.message))
+        #expect(h.model.testState == .failed(SetupFormError.missingKey.message))
 
         h.model.form.cliproxyURL = "https://user:password@host.example"
-        await h.model.test(.cliproxy)
-        #expect(h.model.testState(.cliproxy) == .failed(SetupFormError.credentialsInURL(.cliproxy).message))
+        await h.model.test()
+        #expect(h.model.testState == .failed(SetupFormError.credentialsInURL.message))
         h.model.form.cliproxyURL = "https://host.example"
-        #expect(h.model.testState(.cliproxy) == .idle)
+        #expect(h.model.testState == .idle)
 
-        let saved = h.model.form.ocgoURL
-        h.model.form.ocgoURL = ""
-        await h.model.test(.ocgo)
-        #expect(h.model.testState(.ocgo) == .failed(SetupFormError.missingURL(.ocgo).message))
-        h.model.form.ocgoURL = saved
-        #expect(h.model.testState(.ocgo) == .idle)
+        let saved = h.model.form.cliproxyURL
+        h.model.form.cliproxyURL = ""
+        await h.model.test()
+        #expect(h.model.testState == .failed(SetupFormError.missingURL.message))
+        h.model.form.cliproxyURL = saved
+        #expect(h.model.testState == .idle)
         #expect(await h.calls.isEmpty)
     }
 
     @Test func formErrorClearsAfterASuccessfulSave() async throws {
         let h = try await Harness(secrets: [:]).loaded()
-        await h.model.test(.cliproxy)
-        #expect(h.model.testState(.cliproxy) == .failed(SetupFormError.missingKey.message))
+        await h.model.test()
+        #expect(h.model.testState == .failed(SetupFormError.missingKey.message))
         h.model.form.cliproxyKey.value = "new-key"
         await h.model.save()
         #expect(h.model.saveState == .saved)
-        #expect(h.model.testState(.cliproxy) == .idle)
+        #expect(h.model.testState == .idle)
     }
 
-    /// Clearing the optional ocgo URL is an error for Test but a valid Save; after the
+    /// Clearing the cliproxy URL is an error for Test but a valid Save; after the
     /// Save the Test error goes even though the field still holds the same input.
     @Test func clearedOptionalURLTestErrorGoesAfterSave() async throws {
         let h = try await Harness().loaded()
-        h.model.form.ocgoURL = ""
-        h.model.form.ocgoToken.value = ""
-        await h.model.test(.ocgo)
-        #expect(h.model.testState(.ocgo) == .failed(SetupFormError.missingURL(.ocgo).message))
+        h.model.form.cliproxyURL = ""
+        h.model.form.cliproxyKey.value = ""
+        await h.model.test()
+        #expect(h.model.testState == .failed(SetupFormError.missingURL.message))
         await h.model.save()
         #expect(h.model.saveState == .saved)
-        #expect(h.model.testState(.ocgo) == .idle)
+        #expect(h.model.testState == .idle)
     }
 }
 
@@ -313,40 +245,40 @@ struct T9cOverlapTests {
         let poll = T9cFakePollControl()
         let m = try model(T9cFakeSecretStore([.cliproxyKey: "old-key"]), poll, T9cDefaults())
         #expect(m.phase == .loading)
-        await m.test(.cliproxy)
+        await m.test()
         #expect(await poll.calls.isEmpty)
-        #expect(m.testState(.cliproxy) == .idle)
+        #expect(m.testState == .idle)
     }
 
     @Test func testResultAfterALoadIsDropped() async throws {
         let poll = T9cSuspendingPollControl()
         let m = try model(T9cFakeSecretStore([.cliproxyKey: "old-key"]), poll, T9cDefaults())
         await m.load()
-        let test = Task { await m.test(.cliproxy) }
+        let test = Task { await m.test() }
         try await t9cWait("test sent") { await poll.waiting == 1 }
-        #expect(m.testState(.cliproxy) == .running)
+        #expect(m.testState == .running)
         await m.load()
         await poll.finish(0, with: .success("3 credentials"))
         await test.value
-        #expect(m.testState(.cliproxy) == .idle)
+        #expect(m.testState == .idle)
     }
 
     @Test func olderTestCannotOverwriteANewerOne() async throws {
         let poll = T9cSuspendingPollControl()
         let m = try model(T9cFakeSecretStore([.cliproxyKey: "old-key"]), poll, T9cDefaults())
         await m.load()
-        let first = Task { await m.test(.cliproxy) }
+        let first = Task { await m.test() }
         try await t9cWait("first test sent") { await poll.waiting == 1 }
         await m.load()
-        let second = Task { await m.test(.cliproxy) }
+        let second = Task { await m.test() }
         try await t9cWait("second test sent") { await poll.waiting == 2 }
         await poll.finish(1, with: .failure(.timeout))
         await second.value
-        let timeoutText = SetupMessages.sentence(for: .timeout, kind: .cliproxy)
-        #expect(m.testState(.cliproxy) == .failed(timeoutText))
+        let timeoutText = SetupMessages.sentence(for: .timeout)
+        #expect(m.testState == .failed(timeoutText))
         await poll.finish(0, with: .success("3 credentials"))
         await first.value
-        #expect(m.testState(.cliproxy) == .failed(timeoutText))
+        #expect(m.testState == .failed(timeoutText))
     }
 
     /// An older success that lands after a newer 401 must not clear the rejection, or
@@ -355,17 +287,17 @@ struct T9cOverlapTests {
         let poll = T9cSuspendingPollControl()
         let m = try model(T9cFakeSecretStore([.cliproxyKey: "old-key"]), poll, T9cDefaults())
         await m.load()
-        let first = Task { await m.test(.cliproxy) }
+        let first = Task { await m.test() }
         try await t9cWait("first test sent") { await poll.waiting == 1 }
         m.form.cliproxyKey.value = "new-key"
-        let second = Task { await m.test(.cliproxy) }
+        let second = Task { await m.test() }
         try await t9cWait("second test sent") { await poll.waiting == 2 }
         await poll.finish(1, with: .failure(.unauthorized))
         await second.value
         await poll.finish(0, with: .success("3 credentials"))
         await first.value
         #expect(m.cliproxyRejections == 1)
-        #expect(m.confirmsTest(.cliproxy))
+        #expect(m.confirmsTest)
     }
 
     /// A success sent after the rejection clears it, even if the window reopened while
@@ -374,17 +306,17 @@ struct T9cOverlapTests {
         let poll = T9cSuspendingPollControl()
         let m = try model(T9cFakeSecretStore([.cliproxyKey: "old-key"]), poll, T9cDefaults())
         await m.load()
-        let rejected = Task { await m.test(.cliproxy) }
+        let rejected = Task { await m.test() }
         try await t9cWait("first test sent") { await poll.waiting == 1 }
         await poll.finish(0, with: .failure(.unauthorized))
         await rejected.value
-        #expect(m.confirmsTest(.cliproxy))
-        let fixed = Task { await m.test(.cliproxy) }
+        #expect(m.confirmsTest)
+        let fixed = Task { await m.test() }
         try await t9cWait("second test sent") { await poll.waiting == 1 }
         await m.load()
         await poll.finish(1, with: .success("3 credentials"))
         await fixed.value
-        #expect(!m.confirmsTest(.cliproxy))
+        #expect(!m.confirmsTest)
     }
 
     @Test func resultForEditedFieldsIsHidden() async throws {
@@ -392,25 +324,25 @@ struct T9cOverlapTests {
         let m = try model(T9cFakeSecretStore([.cliproxyKey: "old-key"]), poll, T9cDefaults())
         await m.load()
         // Edited while the request runs: the result never shows.
-        let test = Task { await m.test(.cliproxy) }
+        let test = Task { await m.test() }
         try await t9cWait("test sent") { await poll.waiting == 1 }
         m.form.cliproxyKey.value = "other-key"
         await poll.finish(0, with: .success("3 credentials"))
         await test.value
-        #expect(m.testState(.cliproxy) == .idle)
+        #expect(m.testState == .idle)
         m.form.cliproxyKey.value = "old-key"
-        #expect(m.testState(.cliproxy) == .idle)
+        #expect(m.testState == .idle)
 
         // Edited after the result shows: it hides, and shows again for the tested values.
-        let again = Task { await m.test(.cliproxy) }
+        let again = Task { await m.test() }
         try await t9cWait("second test sent") { await poll.waiting == 1 }
         await poll.finish(1, with: .success("3 credentials"))
         await again.value
-        #expect(m.testState(.cliproxy) == .succeeded("Connected: 3 credentials"))
+        #expect(m.testState == .succeeded("Connected: 3 credentials"))
         m.form.cliproxyURL = "http://100.64.0.9:8317"
-        #expect(m.testState(.cliproxy) == .idle)
+        #expect(m.testState == .idle)
         m.form.cliproxyURL = cliproxyURL.absoluteString
-        #expect(m.testState(.cliproxy) == .succeeded("Connected: 3 credentials"))
+        #expect(m.testState == .succeeded("Connected: 3 credentials"))
         #expect(await poll.tested.count == 2)
     }
 }

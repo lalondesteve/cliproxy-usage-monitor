@@ -80,13 +80,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.pipeline = pipeline
 
         let model = Wiring.makeSetupModel(settings: settings, env: env, pollControl: coordinator)
-        // The Go row follows from the save itself: SettingsSaver calls configChanged(.ocgo)
-        // when the ocgo URL changes, and the coordinator republishes with ocgo
-        // .notConfigured when the URL is gone, which hides the row in both views.
         model.onSaved = { [weak self] saved, _ in
             self?.statusItem?.style = saved.menubarStyle
-            Wiring.log("settings saved (menubar \(saved.menubarStyle.rawValue), "
-                + "ocgo \(saved.ocgoConfigured ? "configured" : "not configured"))")
+            Wiring.log("settings saved (menubar \(saved.menubarStyle.rawValue))")
         }
         model.onMenubarStyle = { [weak self] style in
             self?.statusItem?.style = style
